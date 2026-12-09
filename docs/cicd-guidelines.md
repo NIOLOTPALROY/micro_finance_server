@@ -1,21 +1,22 @@
 # CI/CD Guidelines
 
-This guide describes the repository's GitHub Actions CI, container image
-publishing, and EC2 deployment. The workflow is
-`.github/workflows/ci-cd.yml`. It verifies pushes to `main`, publishes a
-commit-tagged image, and deploys that image to the configured EC2 instance over
-SSH.
+This guide describes the repository's GitHub Actions CI and container image
+publishing, along with the remaining steps for deployment. The workflow is
+`.github/workflows/ci-cd.yml`. It verifies pull requests and publishes a
+commit-tagged image from `main`; it does not deploy to a running environment.
+Deployment depends on the hosting platform you choose.
 
 ## Recommended release flow
 
-1. A push to `main` runs checks against a disposable PostgreSQL database.
-2. The same push builds a multi-platform Docker image,
-   publishes it to GitHub Container Registry (GHCR), then deploys that exact
-   commit-tagged image to EC2 over SSH.
+1. A pull request runs checks against a disposable PostgreSQL database.
+2. Only passing changes can be merged into `main`.
+3. A change merged into `main` is built into a Docker image and published to
+   GitHub Container Registry (GHCR), tagged with the commit SHA.
+4. The exact image is deployed to staging and smoke-tested.
+5. After approval, the same image is deployed to production.
 
-The current workflow deploys directly to the configured instance after checks
-pass. Add branch protection and required reviews before using this for
-production.
+Keep CI, image publishing, and deployment as separate steps. A passing test run
+does not mean a change is ready to deploy to production.
 
 ## 1. Prepare the repository
 
@@ -28,16 +29,17 @@ Before creating workflows:
    or production session secrets. `.env` is ignored by Git and Docker.
 4. Use a separate, disposable database for CI. The test suite uses PostgreSQL;
    run the migrations before the tests.
-5. Configure the EC2 and GitHub prerequisites in section 4 before enabling
-   pushes to `main`.
+5. Decide where the app will run. Examples include a managed container service,
+   Kubernetes, or a virtual machine running Docker Compose. CI can be set up
+   before this decision; the final deployment job cannot.
 
 There is currently no lint script in `package.json`. Do not add `npm run lint`
 to a workflow until a lint tool and script have been configured.
 
-## 2. CI on pushes to main
+## 2. CI for pull requests
 
-The `verify` job in `.github/workflows/ci-cd.yml` runs on pushes to `main`. It
-provisions a disposable PostgreSQL service,
+The `verify` job in `.github/workflows/ci-cd.yml` runs for pull requests to
+`main` and pushes to `main`. It provisions a disposable PostgreSQL service,
 applies migrations, runs tests and the production build, and verifies that the
 Docker image builds. It uses only non-production database credentials and
 dummy secrets.
@@ -48,7 +50,7 @@ The tests should not connect to a real or persistent database.
 
 After the workflow is pushed:
 
-1. Push or merge a change to `main` to run the workflow.
+1. Push a branch and open a pull request.
 2. Confirm the PostgreSQL service becomes healthy and all workflow steps pass.
 3. If a test fails because a migration or schema is missing, fix the migration
    or test setup. Do not point CI at your local or production database.
@@ -86,66 +88,14 @@ image layers. The Docker image should contain the built application and
 migrations, not environment-specific configuration or credentials. Verify
 that the package visibility in GHCR is appropriate for the deployment host.
 
-## 4. Configure the EC2 deployment
+## 4. Configure staging and production
 
-### EC2 automatic deployment
+Create GitHub Environments named `staging` and `production` under the
+repository's **Settings → Environments**. Use environment-specific secrets and
+variables. Enable required reviewers for production so a deploy cannot proceed
+without approval.
 
-The deployment job connects to EC2 over SSH after publishing the image. Configure
-these GitHub repository settings:
-
-| GitHub setting | Value |
-| --- | --- |
-| Repository secret `EC2_HOST` | The instance public DNS name or IP |
-| Repository secret `EC2_USER` | SSH login user, such as `ubuntu` or `ec2-user` |
-| Repository secret `EC2_SSH_PRIVATE_KEY` | The private key matching an authorized key on the instance |
-| Repository secret `EC2_KNOWN_HOSTS` | The instance SSH host key, verified before saving |
-
-The EC2 instance must:
-
-- Allow SSH from the GitHub Actions runner. Do not expose port 22 to
-  `0.0.0.0/0`; GitHub-hosted runner IPs change, so use a static-IP runner or a
-  self-hosted runner if you cannot restrict the source safely.
-- Have Docker installed and running, plus outbound access to GHCR, the remote
-  PostgreSQL database, and S3. The SSH user must be able to run Docker and write
-  under its home directory.
-- Have the GHCR package set to **Public** so EC2 can pull images without a
-  registry login or stored credentials.
-
-To make the package public, open the repository's **Packages** page, select
-the `micro_finance_server` container package, open **Package settings**, choose
-**Change visibility → Public**, and confirm. Anyone will then be able to
-download the image.
-
-Keep the production `.env` file local and gitignored; never commit it. To
-upload it to EC2 and recreate the API container with the new values, run this
-from the repository root:
-
-```bash
-bash .github/scripts/update-ec2-env.sh \
-  --host YOUR_EC2_PUBLIC_DNS_OR_IP \
-  --user ubuntu \
-  --key "$HOME/path/to/your-key.pem" \
-  --env-file .env
-```
-
-The command requires the EC2 host key to already be verified in
-`~/.ssh/known_hosts`; use `--known-hosts FILE` if it is stored elsewhere. It
-transfers the file over SSH, stores it at
-`~/.config/micro-finance-api/.env` on EC2 with owner-only permissions, and
-recreates the existing container using its current image. If no container
-exists yet, it installs the file for the next deployment. Never commit or
-share the `.env` file.
-
-On each successful push to `main`, the workflow connects over SSH, transfers
-the deploy script, and runs it on EC2. The script uses the EC2-local `.env`,
-pulls the public GHCR image, runs pending database migrations, replaces the
-`micro-finance-api` container, and waits for its Docker health check. Making
-the image public means anyone can download it; do not include secrets in the
-image. The container publishes port 3000; restrict that port in the instance
-security group and use HTTPS through a load balancer or reverse proxy for
-production.
-
-For production, also provision:
+Provision the runtime outside the GitHub workflow:
 
 - A PostgreSQL database that is private to the application, with automated
   backups and a tested restore procedure.
@@ -154,44 +104,58 @@ For production, also provision:
 - A trusted HTTPS endpoint, DNS, application logs, alerts, and a rollback
   procedure.
 
-Set these runtime values in the production `.env` file on your computer, then
-upload it to EC2 using `.github/scripts/update-ec2-env.sh`:
+Configure the app's runtime environment in the deployment platform or its
+secret manager:
 
 | Setting | How to provide it |
 | --- | --- |
-| `DATABASE_URL` | Full PostgreSQL connection string in the EC2-local `.env` file |
-| `SESSION_SECRET` | A strong, unique secret in the EC2-local `.env` file |
-| `MEMBER_DATA_ENCRYPTION_KEY` | The existing 32-byte hexadecimal key in the EC2-local `.env`; preserve and back it up securely |
-| `AWS_REGION`, `AWS_S3_BUCKET` | The private bucket and its region in the EC2-local `.env` |
-| `AWS_S3_IMAGES_PREFIX`, `AWS_S3_DOCUMENTS_PREFIX` | Separate object prefixes in the EC2-local `.env` |
-| `NODE_ENV` | Set to `production` in the EC2-local `.env` |
+| `DATABASE_URL` | Full PostgreSQL connection string for the environment |
+| `SESSION_SECRET` | A strong, unique secret for each environment |
+| `MEMBER_DATA_ENCRYPTION_KEY` | The existing 32-byte hexadecimal key for that environment; preserve and back it up securely |
+| `AWS_REGION`, `AWS_S3_BUCKET` | The private bucket and its region |
+| `AWS_S3_IMAGES_PREFIX`, `AWS_S3_DOCUMENTS_PREFIX` | Separate object prefixes for images and documents |
+| `NODE_ENV` | Set to `production` in production |
 | `PORT`, `HOST` | Use the container defaults unless the hosting platform requires otherwise |
 
-If the application accesses S3, give the EC2 instance an IAM role with only the
-required S3 permissions. This role is unrelated to deployment and does not
-require Systems Manager access.
+Prefer an IAM role or workload identity for the running application to access
+S3. If a deployment system must assume an AWS role, configure GitHub Actions
+OIDC with a narrowly scoped trust policy rather than storing long-lived AWS
+access keys in GitHub secrets. Runtime AWS access and deployment access are
+separate permissions.
 
 **Important:** Back up `MEMBER_DATA_ENCRYPTION_KEY` securely and retain the
 same key when replacing or scaling app containers. If it is lost or changed,
 existing encrypted member data may become unreadable. Do not print secrets in
 workflow logs or pass them in command-line arguments.
 
-## 5. Deployment behavior and operations
+## 5. Add deployment in controlled stages
 
-After verification and publishing succeed, the `deploy` job runs the SSH
-deployment script on EC2. It uses the EC2-local runtime environment, pulls the
-public image for the current commit, applies migrations, replaces the
-container, and waits for its health check.
-If the new container does not become healthy, the script attempts to restore
-the previous container image.
+The exact deployment commands depend on your selected host. Implement the
+deployment in this order:
 
-Before the first production deployment, take or verify a database backup.
-Migrations are not automatically reversed if the app image is rolled back.
-After deployment, check `/api/health`, `/api/docs`, authentication, and a safe
-read-only endpoint. Confirm logs contain no secrets or member personal data.
+1. **Staging first:** deploy the SHA-tagged image to staging after CI and image
+   publishing succeed.
+2. **Migrate deliberately:** take or verify a database backup, then run
+   `npm run db:migrate` once as a release task using the new image and the
+   target environment's `DATABASE_URL`. Do not run the seed script; it deletes
+   users.
+3. **Start the app:** configure the platform to run the same SHA-tagged image.
+   The image health check requests `/health` and requires
+   `database: "ok"`.
+4. **Smoke-test:** check `/health`, `/docs`, authentication, and a safe
+   read-only endpoint. Confirm logs contain no secrets or member personal data.
+5. **Production approval:** after staging verification, require a reviewer to
+   approve the production environment.
+6. **Promote the same image:** deploy the same image SHA that passed staging.
+   Do not rebuild separately for production.
+7. **Monitor and roll back:** monitor errors, latency, and database health.
+   Roll back the app image if necessary, but remember that database migrations
+   are not automatically undone by an app rollback.
 
-The standalone `test.yml` workflow runs coverage tests on `develop`; `ci-cd.yml`
-is responsible for verification and deployment on `main`.
+The local `docker-compose.yml` runs migrations when its app container starts;
+that is convenient for local development. For production, prefer a single
+explicit migration/release task rather than having every app replica run
+migrations on startup.
 
 Use backward-compatible database changes when deploying without downtime:
 
@@ -226,8 +190,7 @@ member data, address the production warnings in the README, including:
 
 - Open a pull request for all changes; do not push directly to `main`.
 - Require CI and review before merging.
-- Configure GitHub Environment protection if a manual approval is required
-  before the production deploy job.
+- Keep production deployment approval separate from code merge approval.
 - Pin third-party GitHub Actions to reviewed versions; periodically update
   them.
 - Review dependency updates and rebuild images regularly.

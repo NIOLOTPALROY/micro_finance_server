@@ -6,6 +6,11 @@ export const EMPLOYEE_PERMISSIONS = [
   "member_files.upload",
   "member_files.download",
   "member_assessment.credit_check",
+  "personal_loans.read",
+  "personal_loans.create",
+  "personal_loans.update",
+  "personal_loans.verify",
+  "personal_loans.approve",
 ] as const;
 
 export type EmployeePermission = (typeof EMPLOYEE_PERMISSIONS)[number];

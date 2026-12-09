@@ -135,8 +135,16 @@ export const memberProperties = {
       "KYC and identity verification section. Stored in member_kyc.",
   },
   identity_proof_number: nullableString(512),
+  nrlm_id: {
+    ...nullableString(512),
+    description:
+      "National rural livelihoods mission ID. Stored encrypted with other sensitive member data.",
+  },
   address_proof_type: nullableString(100),
   address_proof_reference: nullableString(512),
+  signature_reference: nullableString(512),
+  address_proof_file_reference: nullableString(512),
+  id_proof_reference: nullableString(512),
   pan: nullableString(100),
   voter_id: nullableString(100),
   kyc_document_references: {

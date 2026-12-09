@@ -1,12 +1,15 @@
 import type { FastifyInstance } from "fastify";
-import { requirePermission } from "../auth/auth.middleware";
+import { requirePermission, requireRole } from "../auth/auth.middleware";
 import {
   closeMemberFileStorage,
   createMemberFileDownload,
   createMemberFileUpload,
   validateMemberFileReferences,
 } from "./member-file-storage";
-import { MemberRepository } from "./member.repository";
+import {
+  MemberDeletionConflictError,
+  MemberRepository,
+} from "./member.repository";
 import {
   createMemberBodySchema,
   memberFileDownloadQuerySchema,
@@ -98,6 +101,9 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
       const isReferenced =
         member.photograph_reference === key ||
         member.bank_document_reference === key ||
+        member.signature_reference === key ||
+        member.address_proof_file_reference === key ||
+        member.id_proof_reference === key ||
         member.kyc_document_references?.includes(key);
       if (!isReferenced) {
         return reply.status(404).send({ error: "Member file not found" });
@@ -186,18 +192,17 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: MemberIdParams }>(
     "/members/:id",
     {
-      preHandler: requirePermission("members.deactivate"),
+      preHandler: requireRole("admin"),
       schema: {
-        summary: "Deactivate a member",
+        summary: "Permanently delete a member",
         description:
-          "Soft-deactivates the member, prevents future logins, and marks registration and member status inactive. Personal and registration records are retained.",
+          "Permanently deletes the member, linked credit-bureau checks, and unreferenced uploaded files. This action cannot be undone and is restricted to administrators.",
         tags: ["Member management"],
         params: memberIdParamsSchema,
         response: {
           204: {
             type: "null",
-            description:
-              "Member deactivated. All personal and registration records are retained.",
+            description: "Member and associated records were permanently deleted.",
           },
           404: {
             type: "object",
@@ -205,24 +210,28 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             required: ["error"],
             properties: { error: { type: "string" } },
           },
+          409: {
+            type: "object",
+            description: "Linked records prevent permanent deletion.",
+            required: ["error"],
+            properties: { error: { type: "string" } },
+          },
         },
       },
     },
     async (req, reply) => {
-      const actorId = req.session.userId;
-      if (!actorId) {
-        return reply.status(401).send({ error: "Not authenticated" });
+      try {
+        const deleted = await MemberRepository.deletePermanently(req.params.id);
+        if (!deleted) {
+          return reply.status(404).send({ error: "Member not found" });
+        }
+        return reply.status(204).send();
+      } catch (error) {
+        if (error instanceof MemberDeletionConflictError) {
+          return reply.status(409).send({ error: error.message });
+        }
+        throw error;
       }
-
-      const deactivated = await MemberRepository.deactivate(
-        req.params.id,
-        actorId,
-      );
-      if (!deactivated) {
-        return reply.status(404).send({ error: "Member not found" });
-      }
-
-      return reply.status(204).send();
     },
   );
 

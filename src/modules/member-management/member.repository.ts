@@ -8,6 +8,7 @@ import {
   type EncryptedMemberData,
   type SensitiveMemberData,
 } from "./member-sensitive-data";
+import { deleteMemberFiles } from "./member-file-storage";
 import type {
   CreateMemberInput,
   Member,
@@ -116,6 +117,9 @@ const sections: Record<MemberSection, MemberSectionDefinition> = {
     columns: [
       ["identity_proof_type", "identity_proof_type"],
       ["address_proof_type", "address_proof_type"],
+      ["signature_reference", "signature_reference"],
+      ["address_proof_file_reference", "address_proof_file_reference"],
+      ["id_proof_reference", "id_proof_reference"],
       ["kyc_document_references", "kyc_document_references"],
       ["kyc_status", "kyc_status"],
       ["kyc_verified_at", "kyc_verified_at"],
@@ -344,9 +348,14 @@ async function toMember(row: MemberDatabaseRow): Promise<Member> {
     ...assignment_data,
     ...verification_data,
     ...approval_data,
+    address_proof_file_reference:
+      kyc_data?.address_proof_file_reference ??
+      sensitive.address_proof_reference ??
+      null,
     identity_proof_number_masked: maskSensitiveValue(
       sensitive.identity_proof_number,
     ),
+    nrlm_id_masked: maskSensitiveValue(sensitive.nrlm_id),
     address_proof_reference_masked: maskSensitiveValue(
       sensitive.address_proof_reference,
     ),
@@ -398,6 +407,60 @@ async function selectMember(
   return row ? toMember(row) : undefined;
 }
 
+function memberFileKeys(member: Member): string[] {
+  return [
+    member.photograph_reference,
+    member.signature_reference,
+    member.address_proof_file_reference,
+    member.id_proof_reference,
+    member.bank_document_reference,
+    ...(member.kyc_document_references ?? []),
+  ].filter((key): key is string => Boolean(key)).filter(
+    (key, index, keys) => keys.indexOf(key) === index,
+  );
+}
+
+async function findUnreferencedMemberFiles(
+  client: PoolClient,
+  candidates: string[],
+): Promise<string[]> {
+  if (!candidates.length) {
+    return [];
+  }
+
+  const result = await client.query<{ file_key: string }>(
+    `SELECT DISTINCT file_key
+     FROM (
+       SELECT photograph_reference AS file_key
+       FROM member_personal_information
+       WHERE photograph_reference = ANY($1::text[])
+       UNION ALL
+       SELECT signature_reference
+       FROM member_kyc
+       WHERE signature_reference = ANY($1::text[])
+       UNION ALL
+       SELECT address_proof_file_reference
+       FROM member_kyc
+       WHERE address_proof_file_reference = ANY($1::text[])
+       UNION ALL
+       SELECT id_proof_reference
+       FROM member_kyc
+       WHERE id_proof_reference = ANY($1::text[])
+       UNION ALL
+       SELECT bank_document_reference
+       FROM member_bank_accounts
+       WHERE bank_document_reference = ANY($1::text[])
+       UNION ALL
+       SELECT jsonb_array_elements_text(kyc_document_references)
+       FROM member_kyc
+     ) AS file_references
+     WHERE file_key = ANY($1::text[])`,
+    [candidates],
+  );
+  const referenced = new Set(result.rows.map(({ file_key }) => file_key));
+  return candidates.filter((key) => !referenced.has(key));
+}
+
 async function rollbackAndRethrow(
   client: PoolClient,
   error: unknown,
@@ -411,6 +474,24 @@ async function rollbackAndRethrow(
     );
   }
   throw error;
+}
+
+function isForeignKeyViolation(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "23503"
+  );
+}
+
+export class MemberDeletionConflictError extends Error {
+  readonly statusCode = 409;
+
+  constructor() {
+    super("Member has linked records that prevent permanent deletion");
+    this.name = "MemberDeletionConflictError";
+  }
 }
 
 function sectionMetadata(
@@ -725,6 +806,24 @@ export class MemberRepository {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const locked = await client.query<{ id: string }>(
+        `SELECT id
+         FROM users
+         WHERE id = $1 AND role = 'member' AND member_number IS NOT NULL
+         FOR UPDATE`,
+        [id],
+      );
+      if (!locked.rows[0]) {
+        await client.query("ROLLBACK");
+        return undefined;
+      }
+
+      const previousMember = await selectMember(client, id);
+      if (!previousMember) {
+        await client.query("ROLLBACK");
+        return undefined;
+      }
+
       const columns = memberColumns.filter(
         ([key]) => key !== "branch_id" && isProvided(input, key),
       );
@@ -783,6 +882,14 @@ export class MemberRepository {
         throw new Error("Updated member could not be loaded");
       }
 
+      const previousFiles = new Set(memberFileKeys(previousMember));
+      const currentFiles = new Set(memberFileKeys(member));
+      const replacedFiles = await findUnreferencedMemberFiles(
+        client,
+        [...previousFiles].filter((key) => !currentFiles.has(key)),
+      );
+      await deleteMemberFiles(replacedFiles);
+
       await client.query("COMMIT");
       return member;
     } catch (error) {
@@ -792,19 +899,72 @@ export class MemberRepository {
     }
   }
 
-  static async deactivate(id: string, actorId: string): Promise<boolean> {
-    const result = await pool.query(
-      `UPDATE users
-       SET member_status = 'inactive',
-           registration_status = 'inactive',
-           updated_by = $2,
-           updated_at = NOW()
-       WHERE id = $1
-         AND role = 'member'
-         AND member_number IS NOT NULL
-       RETURNING id`,
-      [id, actorId],
-    );
-    return result.rowCount === 1;
+  static async deletePermanently(id: string): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query<{ id: string }>(
+        `SELECT id
+         FROM users
+         WHERE id = $1 AND role = 'member' AND member_number IS NOT NULL
+         FOR UPDATE`,
+        [id],
+      );
+      if (!locked.rows[0]) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      const member = await selectMember(client, id);
+      if (!member) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      const creditChecksTable = await client.query<{ table_exists: boolean }>(
+        "SELECT to_regclass('public.member_credit_bureau_checks') IS NOT NULL AS table_exists",
+      );
+      if (creditChecksTable.rows[0]?.table_exists) {
+        await client.query(
+          "DELETE FROM member_credit_bureau_checks WHERE member_id = $1",
+          [id],
+        );
+      }
+
+      const deleted = await client.query<{ id: string }>(
+        `DELETE FROM users
+         WHERE id = $1 AND role = 'member' AND member_number IS NOT NULL
+         RETURNING id`,
+        [id],
+      );
+      if (!deleted.rows[0]) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      const filesToDelete = await findUnreferencedMemberFiles(
+        client,
+        memberFileKeys(member),
+      );
+      await deleteMemberFiles(filesToDelete);
+
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      if (isForeignKeyViolation(error)) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [error, rollbackError],
+            "Member deletion failed and rollback also failed",
+          );
+        }
+        throw new MemberDeletionConflictError();
+      }
+      return rollbackAndRethrow(client, error);
+    } finally {
+      client.release();
+    }
   }
 }

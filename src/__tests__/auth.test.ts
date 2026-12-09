@@ -147,6 +147,9 @@ describe('Auth Functionality', () => {
     const loginRes = await request(app.server).post('/api/auth/login').send(admin);
     const cookie = getSessionCookie(loginRes);
 
+    expect(cookie).toMatch(/;\s*SameSite=Lax(?:;|$)/i);
+    expect(cookie).not.toMatch(/;\s*Secure(?:;|$)/i);
+
     const meRes = await request(app.server)
       .get('/api/auth/me')
       .set('Cookie', cookie);
