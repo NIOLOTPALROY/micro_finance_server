@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  DeleteObjectsCommand,
   HeadObjectCommand,
   GetObjectCommand,
   S3Client,
@@ -317,6 +318,38 @@ export async function createMemberFileDownload(
   return { url, expires_in: config.downloadExpiresIn };
 }
 
+export async function deleteMemberFiles(keys: readonly string[]): Promise<void> {
+  const uniqueKeys = [...new Set(keys)];
+  if (!uniqueKeys.length) {
+    return;
+  }
+
+  const config = getStorageConfig();
+  if (uniqueKeys.some((key) => !categoryForKey(key, config))) {
+    throw new MemberFileStorageError("Invalid member file key", 400);
+  }
+
+  for (let offset = 0; offset < uniqueKeys.length; offset += 1000) {
+    const response = await config.client.send(
+      new DeleteObjectsCommand({
+        Bucket: config.bucket,
+        Delete: {
+          Objects: uniqueKeys
+            .slice(offset, offset + 1000)
+            .map((Key) => ({ Key })),
+          Quiet: true,
+        },
+      }),
+    );
+    if (response.Errors?.length) {
+      throw new MemberFileStorageError(
+        "Some member files could not be deleted from S3",
+        503,
+      );
+    }
+  }
+}
+
 export async function validateMemberFileReferences(
   input: CreateMemberInput | UpdateMemberInput,
 ): Promise<void> {
@@ -333,6 +366,18 @@ export async function validateMemberFileReferences(
       category: "document",
     });
   }
+  if (input.signature_reference) {
+    references.push({ key: input.signature_reference, category: "document" });
+  }
+  if (input.address_proof_file_reference) {
+    references.push({
+      key: input.address_proof_file_reference,
+      category: "document",
+    });
+  }
+  if (input.id_proof_reference) {
+    references.push({ key: input.id_proof_reference, category: "document" });
+  }
   for (const key of input.kyc_document_references ?? []) {
     references.push({ key, category: "document" });
   }
@@ -341,8 +386,11 @@ export async function validateMemberFileReferences(
   }
 
   const config = getStorageConfig();
+  const uniqueReferences = [
+    ...new Map(references.map((reference) => [reference.key, reference])).values(),
+  ];
   await Promise.all(
-    references.map(async ({ key, category }) => {
+    uniqueReferences.map(async ({ key, category }) => {
       const file = await headMemberFile(key, config);
       if (file.category !== category) {
         throw new MemberFileStorageError(

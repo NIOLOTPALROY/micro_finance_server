@@ -2,19 +2,22 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app";
-import { MemberRepository } from "../modules/member-management/member.repository";
+import {
+  MemberDeletionConflictError,
+  MemberRepository,
+} from "../modules/member-management/member.repository";
 
 describe("Member management personal information", () => {
   let app: FastifyInstance;
 
   beforeAll(async () => {
     app = await buildApp();
-    app.post("/api/__tests__/admin-session", async (req, reply) => {
+    app.post("/__tests__/admin-session", async (req, reply) => {
       req.session.userId = "00000000-0000-4000-8000-000000000001";
       req.session.role = "admin";
       return reply.send({ message: "Test session created" });
     });
-    app.post("/api/__tests__/member-session", async (req, reply) => {
+    app.post("/__tests__/member-session", async (req, reply) => {
       req.session.userId = "00000000-0000-4000-8000-000000000002";
       req.session.role = "member";
       return reply.send({ message: "Test session created" });
@@ -26,17 +29,37 @@ describe("Member management personal information", () => {
     await app.close();
   });
 
+  it("allows CORS preflight for cross-origin member deletion", async () => {
+    const response = await request(app.server)
+      .options("/api/members/00000000-0000-4000-8000-000000000003")
+      .set("Origin", "http://localhost:5173")
+      .set("Access-Control-Request-Method", "DELETE")
+      .set("Access-Control-Request-Headers", "content-type");
+
+    expect(response.status).toBe(204);
+    expect(response.headers["access-control-allow-origin"]).toBe(
+      "http://localhost:5173",
+    );
+    expect(response.headers["access-control-allow-credentials"]).toBe("true");
+    expect(response.headers["access-control-allow-methods"]).toContain(
+      "DELETE",
+    );
+    expect(response.headers["access-control-allow-headers"]).toContain(
+      "content-type",
+    );
+  });
+
   it("documents member sections and the flat registration payload in Swagger", async () => {
     const operation = app.swagger().paths?.["/api/members"]?.post;
     const deleteOperation = app.swagger().paths?.["/api/members/{id}"]?.delete;
 
     expect(operation?.summary).toBe("Register a member");
-    expect(deleteOperation?.summary).toBe("Deactivate a member");
-    expect(deleteOperation?.description).toContain("Soft-deactivates");
+    expect(deleteOperation?.summary).toBe("Permanently delete a member");
+    expect(deleteOperation?.description).toContain("Permanently deletes");
     const documentedDeleteOperation = JSON.stringify(deleteOperation ?? {});
     expect(documentedDeleteOperation).toContain("204");
     expect(documentedDeleteOperation).toContain(
-      "All personal and registration records are retained.",
+      "Member and associated records were permanently deleted.",
     );
     expect(documentedDeleteOperation).toContain("404");
     const documentedOperation = JSON.stringify(operation ?? {});
@@ -51,14 +74,14 @@ describe("Member management personal information", () => {
     expect(documentedOperation).toContain("member_bank_accounts");
   });
 
-  it("restricts member deactivation to admins", async () => {
+  it("restricts permanent member deletion to admins", async () => {
     const unauthenticated = await request(app.server).delete(
       "/api/members/00000000-0000-4000-8000-000000000003",
     );
     expect(unauthenticated.status).toBe(401);
 
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/member-session")
+      .post("/__tests__/member-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
     const memberResponse = await request(app.server)
@@ -71,14 +94,15 @@ describe("Member management personal information", () => {
     expect(memberResponse.status).toBe(403);
   });
 
-  it("returns 204 when a member is deactivated and 404 when it does not exist", async () => {
-    const deactivate = vi
-      .spyOn(MemberRepository, "deactivate")
+  it("returns 204 when a member is deleted and 404 when it does not exist", async () => {
+    const deletePermanently = vi
+      .spyOn(MemberRepository, "deletePermanently")
       .mockResolvedValueOnce(true)
-      .mockResolvedValueOnce(false);
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new MemberDeletionConflictError());
     try {
       const sessionResponse = await request(app.server)
-        .post("/api/__tests__/admin-session")
+        .post("/__tests__/admin-session")
         .send();
       const cookie = sessionResponse.headers["set-cookie"];
       const headers = {
@@ -96,13 +120,17 @@ describe("Member management personal information", () => {
         .set(headers);
       expect(missingResponse.status).toBe(404);
       expect(missingResponse.body).toHaveProperty("error", "Member not found");
-      expect(deactivate).toHaveBeenNthCalledWith(
+      const conflictResponse = await request(app.server)
+        .delete("/api/members/00000000-0000-4000-8000-000000000005")
+        .set(headers);
+      expect(conflictResponse.status).toBe(409);
+      expect(conflictResponse.body.error).toContain("linked records");
+      expect(deletePermanently).toHaveBeenNthCalledWith(
         1,
         "00000000-0000-4000-8000-000000000003",
-        "00000000-0000-4000-8000-000000000001",
       );
     } finally {
-      deactivate.mockRestore();
+      deletePermanently.mockRestore();
     }
   });
 
@@ -115,7 +143,7 @@ describe("Member management personal information", () => {
 
   it("denies member access to non-admin users", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/member-session")
+      .post("/__tests__/member-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 
@@ -143,7 +171,7 @@ describe("Member management personal information", () => {
 
   it("rejects a file type that does not match its S3 category", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/admin-session")
+      .post("/__tests__/admin-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 
@@ -161,7 +189,7 @@ describe("Member management personal information", () => {
 
   it("requires the personal information fields marked mandatory in the form", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/admin-session")
+      .post("/__tests__/admin-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 
@@ -175,7 +203,7 @@ describe("Member management personal information", () => {
 
   it("rejects future member or nominee birth dates before database access", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/admin-session")
+      .post("/__tests__/admin-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 
@@ -200,7 +228,7 @@ describe("Member management personal information", () => {
 
   it("rejects a future nominee date of birth before writing to the database", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/admin-session")
+      .post("/__tests__/admin-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 
@@ -226,7 +254,7 @@ describe("Member management personal information", () => {
 
   it("accepts fields from every registration form section", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/admin-session")
+      .post("/__tests__/admin-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 
@@ -274,6 +302,7 @@ describe("Member management personal information", () => {
         existing_monthly_loan_repayment: 0,
         identity_proof_type: "government_id",
         identity_proof_number: "ID-12345678",
+        nrlm_id: "NRLM-123456",
         address_proof_type: "utility_bill",
         address_proof_reference: "BILL-1234",
         pan: "ABCDE1234F",
@@ -324,7 +353,7 @@ describe("Member management personal information", () => {
 
   it("validates optional email addresses when supplied", async () => {
     const sessionResponse = await request(app.server)
-      .post("/api/__tests__/admin-session")
+      .post("/__tests__/admin-session")
       .send();
     const cookie = sessionResponse.headers["set-cookie"];
 

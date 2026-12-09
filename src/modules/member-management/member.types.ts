@@ -118,8 +118,12 @@ export interface MemberFamilyFinancialInformation {
 export interface MemberKycInformation {
   identity_proof_type?: string | null;
   identity_proof_number?: string | null;
+  nrlm_id?: string | null;
   address_proof_type?: string | null;
   address_proof_reference?: string | null;
+  signature_reference?: string | null;
+  address_proof_file_reference?: string | null;
+  id_proof_reference?: string | null;
   pan?: string | null;
   voter_id?: string | null;
   kyc_document_references?: string[];
@@ -191,6 +195,7 @@ export type UpdateMemberInput = Partial<CreateMemberInput>;
 export interface Member extends Omit<
   CreateMemberInput,
   | "identity_proof_number"
+  | "nrlm_id"
   | "address_proof_reference"
   | "pan"
   | "voter_id"
@@ -215,6 +220,7 @@ export interface Member extends Omit<
   household_annual_income: number | string | null;
   existing_monthly_loan_repayment: number | string | null;
   identity_proof_number_masked: string | null;
+  nrlm_id_masked: string | null;
   address_proof_reference_masked: string | null;
   pan_masked: string | null;
   voter_id_masked: string | null;
