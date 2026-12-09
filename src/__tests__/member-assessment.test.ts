@@ -85,19 +85,19 @@ describe("Member assessment credit bureau checks", () => {
       ]),
     );
     expect(
-      specification.paths?.["/members/{memberId}/credit-checks"]?.post
+      specification.paths?.["/api/members/{memberId}/credit-checks"]?.post
         ?.summary,
     ).toBe("Request a member credit bureau check");
     expect(
       JSON.stringify(
-        specification.paths?.["/members/{memberId}/credit-checks"]?.post,
+        specification.paths?.["/api/members/{memberId}/credit-checks"]?.post,
       ),
     ).toContain("does not request or return a score");
   });
 
   it("requires authentication and denies member access", async () => {
     const unauthenticated = await request(app.server).post(
-      `/members/${memberId}/credit-checks`,
+      `/api/members/${memberId}/credit-checks`,
     );
     expect(unauthenticated.status).toBe(401);
 
@@ -105,7 +105,7 @@ describe("Member assessment credit bureau checks", () => {
       .post("/__tests__/member-session")
       .send();
     const denied = await request(app.server)
-      .post(`/members/${memberId}/credit-checks`)
+      .post(`/api/members/${memberId}/credit-checks`)
       .set("Cookie", sessionCookie(session));
 
     expect(denied.status).toBe(403);
@@ -120,7 +120,7 @@ describe("Member assessment credit bureau checks", () => {
         .post("/__tests__/admin-session")
         .send();
       const response = await request(app.server)
-        .post(`/members/${memberId}/credit-checks`)
+        .post(`/api/members/${memberId}/credit-checks`)
         .set("Cookie", sessionCookie(session));
 
       expect(response.status).toBe(503);
@@ -144,7 +144,7 @@ describe("Member assessment credit bureau checks", () => {
         .post("/__tests__/admin-session")
         .send();
       const response = await request(app.server)
-        .get(`/members/${memberId}/credit-checks?limit=10`)
+        .get(`/api/members/${memberId}/credit-checks?limit=10`)
         .set("Cookie", sessionCookie(session));
 
       expect(response.status).toBe(200);
