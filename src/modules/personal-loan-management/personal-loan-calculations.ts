@@ -1,6 +1,6 @@
 import type {
-  CreatePersonalLoanApplicationInput,
   PersonalLoanCalculation,
+  PersonalLoanCalculationInput,
 } from "./personal-loan.types";
 
 const periodsPerYear = {
@@ -16,10 +16,7 @@ function roundMoney(value: number): number {
 }
 
 export function calculatePersonalLoan(
-  input: Pick<
-    CreatePersonalLoanApplicationInput,
-    "requested_amount" | "loan_terms" | "interest_terms" | "repayment_terms"
-  >,
+  input: PersonalLoanCalculationInput,
 ): PersonalLoanCalculation {
   const principal = input.requested_amount;
   const numberOfInstalments = input.repayment_terms.number_of_instalments;
