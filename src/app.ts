@@ -9,6 +9,7 @@ import { registerEmployeeManagementModule } from "./modules/employee-management"
 import { registerBranchManagementModule } from "./modules/branch-management/index.js";
 import { registerMemberManagementModule } from "./modules/member-management";
 import { registerMemberAssessmentModule } from "./modules/member-assessment";
+import { personalLoanApplicationRoutes } from "./modules/personal-loan-management";
 import { registerSwagger } from "./shared/plugins/swagger";
 
 // Extend Fastify session with custom properties
@@ -68,6 +69,7 @@ export async function buildApp() {
             await registerMemberAssessmentModule(api);
             await registerEmployeeManagementModule(api);
             await registerBranchManagementModule(api);
+            await personalLoanApplicationRoutes(api);
         },
         { prefix: "/api" },
     );
