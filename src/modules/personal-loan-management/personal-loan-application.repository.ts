@@ -227,11 +227,12 @@ export class PersonalLoanApplicationRepository {
     const application = snapshotMember(input.application, member);
     const encrypted = encryptApplication(application);
     const actorName = await findActorName(actorId);
+    const now = new Date();
     const action = input.status === "Draft" ? "Draft saved" : "Application submitted";
     const activity: PersonalLoanApplicationActivity[] = [{
       action,
       actor: actorName,
-      date: new Date().toISOString(),
+      date: now.toISOString(),
     }];
     const result = await pool.query<ApplicationRow>(
       `INSERT INTO personal_loan_applications AS pa (
@@ -243,10 +244,9 @@ export class PersonalLoanApplicationRepository {
        )
        VALUES (
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-         CASE WHEN $3 = 'Pending Verification' THEN NOW() ELSE NULL END,
-         $13, $14::jsonb
+         $13, $14, $15::jsonb
        )
-       RETURNING ${rowColumns.replace("creator.name AS created_by_name", "$15::text AS created_by_name")}`,
+       RETURNING ${rowColumns.replace("creator.name AS created_by_name", "$16::text AS created_by_name")}`,
       [
         application.memberRecordId,
         application.memberId,
@@ -260,6 +260,7 @@ export class PersonalLoanApplicationRepository {
         encrypted.nonce,
         encrypted.ciphertext,
         encrypted.authTag,
+        input.status === "Pending Verification" ? now : null,
         actorId,
         JSON.stringify(activity),
         actorName,
@@ -292,10 +293,11 @@ export class PersonalLoanApplicationRepository {
     const application = snapshotMember(input.application, member);
     const encrypted = encryptApplication(application);
     const actorName = await findActorName(actorId);
+    const now = new Date();
     const activity: PersonalLoanApplicationActivity[] = [{
       action: input.status === "Draft" ? "Draft updated" : "Application submitted",
       actor: actorName,
-      date: new Date().toISOString(),
+      date: now.toISOString(),
     }];
     const result = await pool.query<ApplicationRow>(
       `UPDATE personal_loan_applications AS pa
@@ -304,12 +306,12 @@ export class PersonalLoanApplicationRepository {
            requested_amount = $7, application_date = $8,
            assigned_employee = $9, application_data_nonce = $10,
            application_data_ciphertext = $11, application_data_auth_tag = $12,
-           submitted_at = CASE WHEN $3 = 'Pending Verification' THEN NOW() ELSE NULL END,
-           updated_at = NOW(), activity = pa.activity || $13::jsonb
-       WHERE pa.application_number = $14
-         AND pa.created_by = $15
+           submitted_at = $13,
+           updated_at = NOW(), activity = pa.activity || $14::jsonb
+       WHERE pa.application_number = $15
+         AND pa.created_by = $16
          AND pa.status = 'Draft'
-       RETURNING ${rowColumns.replace("creator.name AS created_by_name", "$16::text AS created_by_name")}`,
+       RETURNING ${rowColumns.replace("creator.name AS created_by_name", "$17::text AS created_by_name")}`,
       [
         application.memberRecordId,
         application.memberId,
@@ -323,6 +325,7 @@ export class PersonalLoanApplicationRepository {
         encrypted.nonce,
         encrypted.ciphertext,
         encrypted.authTag,
+        input.status === "Pending Verification" ? now : null,
         JSON.stringify(activity),
         applicationNumber,
         actorId,

@@ -310,6 +310,10 @@ export const memberFileDownloadQuerySchema = {
       maxLength: 512,
       description: "S3 object key already associated with this member.",
     },
+    inline: {
+      type: "boolean",
+      description: "Return an inline preview URL for supported image and PDF files.",
+    },
   },
 } as const;
 

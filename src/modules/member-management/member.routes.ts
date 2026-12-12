@@ -38,6 +38,7 @@ interface MemberFileUploadBody {
 
 interface MemberFileDownloadQuery {
   key: string;
+  inline?: boolean;
 }
 
 function isFutureDate(date: string): boolean {
@@ -109,7 +110,7 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(404).send({ error: "Member file not found" });
       }
 
-      return reply.send(await createMemberFileDownload(key));
+      return reply.send(await createMemberFileDownload(key, req.query.inline));
     },
   );
 

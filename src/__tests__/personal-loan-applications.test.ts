@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app";
+import { pool } from "../shared/database/pool";
 import { PersonalLoanApplicationRepository } from "../modules/personal-loan-management/personal-loan-application.repository";
 import type {
   PersonalLoanApplication,
@@ -112,6 +113,36 @@ describe("Personal loan application API", () => {
       .send({ application: { ...draft, requestedAmount: -1 }, status: "Draft" });
 
     expect(invalid.status).toBe(400);
+  });
+
+  it("lists only active employees for the loan officer dropdown", async () => {
+    const query = vi.spyOn(pool, "query").mockResolvedValue({
+      rows: [{ id: "00000000-0000-4000-8000-000000000004", name: "Loan Officer" }],
+      rowCount: 1,
+    } as never);
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const cookie = session.headers["set-cookie"];
+      const headers = {
+        Cookie: Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""),
+      };
+
+      const response = await request(app.server)
+        .get("/api/personal-loan-officers")
+        .set(headers);
+
+      expect(response.status).toBe(200);
+      expect(response.body.employees).toEqual([
+        { id: "00000000-0000-4000-8000-000000000004", name: "Loan Officer" },
+      ]);
+      expect(query).toHaveBeenCalledWith(
+        expect.stringContaining("employee_status = 'active'"),
+      );
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it("creates and lists a saved application through the authenticated API", async () => {

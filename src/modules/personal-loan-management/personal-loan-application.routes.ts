@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { authenticate, requirePermission } from "../auth/auth.middleware";
+import { pool } from "../../shared/database/pool";
 import { PersonalLoanApplicationRepository } from "./personal-loan-application.repository";
 import type { PersonalLoanApplicationBody } from "./personal-loan-application.types";
 
@@ -125,6 +126,26 @@ export async function personalLoanApplicationRoutes(
   app: FastifyInstance,
 ): Promise<void> {
   const typedApp = app.withTypeProvider<ZodTypeProvider>();
+
+  typedApp.get(
+    "/personal-loan-officers",
+    {
+      preHandler: [authenticate, requirePermission("personal_loans.create")],
+      schema: {
+        tags: ["Personal loan applications"],
+        summary: "List active employees eligible to be assigned as loan officers",
+      },
+    },
+    async () => {
+      const result = await pool.query<{ id: string; name: string }>(
+        `SELECT id, name
+         FROM users
+         WHERE role = 'employee' AND employee_status = 'active'
+         ORDER BY name, id`,
+      );
+      return { employees: result.rows };
+    },
+  );
 
   typedApp.get(
     "/personal-loan-applications",
