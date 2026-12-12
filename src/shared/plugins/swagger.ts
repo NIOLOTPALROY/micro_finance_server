@@ -8,7 +8,7 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
       info: {
         title: "Micro Finance API",
         description:
-          "Microfinance backend for authentication and member registration. Member registration requests use a flat payload whose fields are organized and stored by section.",
+          "Microfinance backend for authentication, member registration, and personal loan applications.",
         version: "1.0.0",
       },
       tags: [
@@ -31,6 +31,11 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
           name: "Member assessment",
           description:
             "Credit bureau check attempts and future member assessment sections.",
+        },
+        {
+          name: "Personal loan applications",
+          description:
+            "Authenticated personal loan application creation, draft updates, and listing.",
         },
       ],
       servers: [

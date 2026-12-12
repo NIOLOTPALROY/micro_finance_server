@@ -301,6 +301,7 @@ export async function createMemberFileUpload(
 
 export async function createMemberFileDownload(
   key: string,
+  inline = false,
 ): Promise<{ url: string; expires_in: number }> {
   const config = getStorageConfig();
   const file = await headMemberFile(key, config);
@@ -309,7 +310,7 @@ export async function createMemberFileDownload(
     Key: key,
     ResponseContentType: file.contentType,
     ResponseContentDisposition:
-      file.category === "image" ? "inline" : "attachment",
+      inline || file.category === "image" ? "inline" : "attachment",
   });
   const url = await getSignedUrl(config.client, command, {
     expiresIn: config.downloadExpiresIn,
