@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { createHash } from "crypto";
 import { AuthUserRepository } from "./auth.repository";
+import { verifyPassword } from "./password";
 import type { LoginBody } from "./auth.types";
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -62,9 +62,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(401).send({ error: "Invalid email or password" });
       }
 
-      const passwordHash = createHash("sha256").update(password).digest("hex");
-
-      if (passwordHash !== user.password_hash) {
+      if (!(await verifyPassword(password, user.password_hash))) {
         return reply.status(401).send({ error: "Invalid email or password" });
       }
 
