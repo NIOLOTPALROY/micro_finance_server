@@ -18,11 +18,15 @@ import {
   memberFileUploadResponseSchema,
   memberIdParamsSchema,
   memberListQuerySchema,
+  memberListResponseSchema,
+  memberSearchBodySchema,
+  memberSearchResponseSchema,
   updateMemberBodySchema,
 } from "./member.schemas";
 import type {
   CreateMemberInput,
   MemberListQuery,
+  MemberSearchQuery,
   UpdateMemberInput,
 } from "./member.types";
 
@@ -151,14 +155,49 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
       preHandler: requirePermission("members.read"),
       schema: {
         summary: "List members",
+        description:
+          "Returns a paginated member summary only. Fetch a full profile from GET /members/{id} when a member is opened.",
         tags: ["Member management"],
         querystring: memberListQuerySchema,
+        response: { 200: memberListResponseSchema },
       },
     },
     async (req) => {
       const page = req.query.page ?? 1;
       const limit = req.query.limit ?? 20;
       const { members, total } = await MemberRepository.findPage(page, limit);
+
+      return {
+        data: members,
+        page,
+        limit,
+        total,
+        total_pages: Math.ceil(total / limit),
+      };
+    },
+  );
+
+  app.post<{ Body: MemberSearchQuery }>(
+    "/members/search",
+    {
+      preHandler: requirePermission("members.read"),
+      schema: {
+        summary: "Search members",
+        description:
+          "Returns a paginated, lightweight member summary for search and selection. Fetch the full profile from GET /members/{id} after selection.",
+        tags: ["Member management"],
+        body: memberSearchBodySchema,
+        response: { 200: memberSearchResponseSchema },
+      },
+    },
+    async (req) => {
+      const page = req.body.page ?? 1;
+      const limit = req.body.limit ?? 12;
+      const { members, total } = await MemberRepository.searchPage(
+        page,
+        limit,
+        req.body.q ?? "",
+      );
 
       return {
         data: members,

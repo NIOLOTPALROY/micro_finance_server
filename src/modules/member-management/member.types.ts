@@ -243,3 +243,18 @@ export interface MemberListQuery {
   page?: number;
   limit?: number;
 }
+
+export interface MemberSearchQuery extends MemberListQuery {
+  q?: string;
+}
+
+export interface MemberSearchResult {
+  id: string;
+  member_number: string;
+  first_name: string;
+  last_name: string;
+  mobile_number: string;
+  registration_date: string | null;
+  status: string;
+  branch_name: string;
+}

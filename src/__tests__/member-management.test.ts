@@ -51,7 +51,9 @@ describe("Member management personal information", () => {
 
   it("documents member sections and the flat registration payload in Swagger", async () => {
     const operation = app.swagger().paths?.["/api/members"]?.post;
+    const listOperation = app.swagger().paths?.["/api/members"]?.get;
     const deleteOperation = app.swagger().paths?.["/api/members/{id}"]?.delete;
+    const searchOperation = app.swagger().paths?.["/api/members/search"]?.post;
 
     expect(operation?.summary).toBe("Register a member");
     expect(deleteOperation?.summary).toBe("Permanently delete a member");
@@ -72,6 +74,105 @@ describe("Member management personal information", () => {
     expect(documentedOperation).toContain("member_kyc");
     expect(documentedOperation).toContain("member_nominees");
     expect(documentedOperation).toContain("member_bank_accounts");
+    expect(searchOperation?.summary).toBe("Search members");
+    expect(JSON.stringify(searchOperation ?? {})).toContain(
+      "lightweight member summary",
+    );
+    expect(JSON.stringify(searchOperation ?? {})).toContain("total_pages");
+    expect(listOperation?.description).toContain("member summary only");
+    expect(JSON.stringify(listOperation ?? {})).toContain("total_pages");
+  });
+
+  it("returns only a lightweight summary from the default member list", async () => {
+    const findPage = vi
+      .spyOn(MemberRepository, "findPage")
+      .mockResolvedValue({
+        members: [{
+          id: "00000000-0000-4000-8000-000000000003",
+          member_number: "M-003",
+          first_name: "Asha",
+          last_name: "Kumari",
+          mobile_number: "9876543210",
+          registration_date: "2026-01-15",
+          status: "approved",
+          branch_name: "Central",
+        }],
+        total: 1,
+      });
+
+    try {
+      const sessionResponse = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const cookie = sessionResponse.headers["set-cookie"];
+      const response = await request(app.server)
+        .get("/api/members?page=1&limit=20")
+        .set(
+          "Cookie",
+          Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""),
+        );
+
+      expect(response.status).toBe(200);
+      expect(response.body.data[0]).toEqual({
+        id: "00000000-0000-4000-8000-000000000003",
+        member_number: "M-003",
+        first_name: "Asha",
+        last_name: "Kumari",
+        mobile_number: "9876543210",
+        registration_date: "2026-01-15",
+        status: "approved",
+        branch_name: "Central",
+      });
+      expect(response.body.data[0]).not.toHaveProperty("present_address");
+      expect(response.body.data[0]).not.toHaveProperty("date_of_birth");
+      expect(findPage).toHaveBeenCalledWith(1, 20);
+    } finally {
+      findPage.mockRestore();
+    }
+  });
+
+  it("returns paginated lightweight member search results", async () => {
+    const searchPage = vi
+      .spyOn(MemberRepository, "searchPage")
+      .mockResolvedValue({
+        members: [{
+          id: "00000000-0000-4000-8000-000000000003",
+          member_number: "M-003",
+          first_name: "Asha",
+          last_name: "Kumari",
+          mobile_number: "9876543210",
+          registration_date: "2026-01-15",
+          status: "approved",
+          branch_name: "Central",
+        }],
+        total: 25,
+      });
+
+    try {
+      const sessionResponse = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const cookie = sessionResponse.headers["set-cookie"];
+      const response = await request(app.server)
+        .post("/api/members/search")
+        .send({ q: "Asha", page: 2, limit: 12 })
+        .set(
+          "Cookie",
+          Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""),
+        );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        page: 2,
+        limit: 12,
+        total: 25,
+        total_pages: 3,
+        data: [{ member_number: "M-003", first_name: "Asha" }],
+      });
+      expect(searchPage).toHaveBeenCalledWith(2, 12, "Asha");
+    } finally {
+      searchPage.mockRestore();
+    }
   });
 
   it("restricts permanent member deletion to admins", async () => {

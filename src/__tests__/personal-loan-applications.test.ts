@@ -95,6 +95,25 @@ describe("Personal loan application API", () => {
     await app.close();
   });
 
+  it("documents all personal-loan endpoints and their request and response schemas", async () => {
+    const paths = app.swagger().paths;
+    const officers = paths?.["/api/personal-loan-officers"]?.get;
+    const list = paths?.["/api/personal-loan-applications"]?.get;
+    const create = paths?.["/api/personal-loan-applications"]?.post;
+    const update = paths?.["/api/personal-loan-applications/{id}"]?.patch;
+
+    expect(officers?.summary).toContain("loan officers");
+    expect(JSON.stringify(officers?.responses)).toContain("employees");
+    expect(list?.summary).toBe("List personal loan applications");
+    expect(JSON.stringify(list?.responses)).toContain("verificationStatus");
+    expect(create?.summary).toBe("Create a personal loan application");
+    expect(JSON.stringify(create)).toContain("memberRecordId");
+    expect(JSON.stringify(create?.responses)).toContain("201");
+    expect(update?.summary).toBe("Update a personal loan draft");
+    expect(JSON.stringify(update?.parameters)).toContain("^PL-[0-9]{4}-[0-9]{6,}$");
+    expect(JSON.stringify(update?.responses)).toContain("404");
+  });
+
   it("requires authentication and validates the application body", async () => {
     const unauthenticated = await request(app.server)
       .get("/api/personal-loan-applications");

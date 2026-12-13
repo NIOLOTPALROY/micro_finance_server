@@ -17,6 +17,34 @@ interface EmployeeIdParams {
   id: string;
 }
 
+function postgresErrorCode(error: unknown): string | undefined {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    typeof error.code === "string"
+  ) {
+    return error.code;
+  }
+  return undefined;
+}
+
+function sendEmployeeWriteError(
+  error: unknown,
+  reply: { status: (code: number) => { send: (body: { error: string }) => unknown } },
+): unknown {
+  const code = postgresErrorCode(error);
+  if (code === "23505") {
+    return reply.status(409).send({ error: "An employee with this email already exists." });
+  }
+  if (code === "23503") {
+    return reply
+      .status(400)
+      .send({ error: "The selected branch or account is no longer available." });
+  }
+  throw error;
+}
+
 export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateEmployeeInput }>(
     "/employees",
@@ -25,10 +53,22 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       schema: {
         summary: "Create an employee",
         description:
-          "Creates an active employee login and grants the selected permissions.",
+          "Creates an active employee login, profile, branch assignment, and selected permissions.",
         tags: ["Employee management"],
         body: createEmployeeBodySchema,
-        response: { 201: employeeItemResponseSchema },
+        response: {
+          201: employeeItemResponseSchema,
+          400: {
+            type: "object",
+            required: ["error"],
+            properties: { error: { type: "string" } },
+          },
+          409: {
+            type: "object",
+            required: ["error"],
+            properties: { error: { type: "string" } },
+          },
+        },
       },
     },
     async (req, reply) => {
@@ -37,8 +77,12 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
         return reply.status(401).send({ error: "Not authenticated" });
       }
 
-      const employee = await EmployeeRepository.create(req.body, actorId);
-      return reply.status(201).send({ employee });
+      try {
+        const employee = await EmployeeRepository.create(req.body, actorId);
+        return reply.status(201).send({ employee });
+      } catch (error) {
+        return sendEmployeeWriteError(error, reply);
+      }
     },
   );
 
@@ -48,6 +92,8 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       preHandler: requireRole("admin"),
       schema: {
         summary: "List employees",
+        description:
+          "Returns lightweight employee directory records. Use GET /employees/{id} to load a full profile.",
         tags: ["Employee management"],
         response: { 200: employeeListResponseSchema },
       },
@@ -61,6 +107,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       preHandler: requireRole("admin"),
       schema: {
         summary: "Get an employee",
+        description: "Returns a full employee profile and its assigned permissions.",
         tags: ["Employee management"],
         params: employeeIdParamsSchema,
         response: {
@@ -89,12 +136,22 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       schema: {
         summary: "Update an employee",
         description:
-          "Updates employee details, active status, password, and/or the complete permission assignment.",
+          "Updates profile details, branch assignment, active status, password, and/or the complete permission assignment.",
         tags: ["Employee management"],
         params: employeeIdParamsSchema,
         body: updateEmployeeBodySchema,
         response: {
           200: employeeItemResponseSchema,
+          400: {
+            type: "object",
+            required: ["error"],
+            properties: { error: { type: "string" } },
+          },
+          409: {
+            type: "object",
+            required: ["error"],
+            properties: { error: { type: "string" } },
+          },
           404: {
             type: "object",
             required: ["error"],
@@ -108,15 +165,19 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       if (!actorId) {
         return reply.status(401).send({ error: "Not authenticated" });
       }
-      const employee = await EmployeeRepository.update(
-        req.params.id,
-        req.body,
-        actorId,
-      );
-      if (!employee) {
-        return reply.status(404).send({ error: "Employee not found" });
+      try {
+        const employee = await EmployeeRepository.update(
+          req.params.id,
+          req.body,
+          actorId,
+        );
+        if (!employee) {
+          return reply.status(404).send({ error: "Employee not found" });
+        }
+        return reply.send({ employee });
+      } catch (error) {
+        return sendEmployeeWriteError(error, reply);
       }
-      return reply.send({ employee });
     },
   );
 

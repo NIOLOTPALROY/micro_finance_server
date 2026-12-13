@@ -12,6 +12,7 @@ import { deleteMemberFiles } from "./member-file-storage";
 import type {
   CreateMemberInput,
   Member,
+  MemberSearchResult,
   UpdateMemberInput,
 } from "./member.types";
 
@@ -752,48 +753,74 @@ export class MemberRepository {
   static async findPage(
     page: number,
     limit: number,
-  ): Promise<{ members: Member[]; total: number }> {
+  ): Promise<{ members: MemberSearchResult[]; total: number }> {
+    return MemberRepository.searchPage(page, limit, "");
+  }
+
+  static async searchPage(
+    page: number,
+    limit: number,
+    query: string,
+  ): Promise<{ members: MemberSearchResult[]; total: number }> {
     const offset = (page - 1) * limit;
     const [membersResult, countResult] = await Promise.all([
-      pool.query<MemberDatabaseRow>(
-        `SELECT m.id, m.created_by, m.updated_by,
-                m.created_at, m.updated_at, m.member_number,
-                m.registration_date, m.registration_status, m.branch_id,
-                m.member_status, b.name AS branch_name,
-                to_jsonb(p) - 'user_id' AS personal_data,
-                to_jsonb(a) - 'user_id' AS address_data,
-                to_jsonb(f) - 'user_id' AS financial_data,
-                to_jsonb(k) - 'user_id' AS kyc_data,
-                to_jsonb(n) - 'user_id' AS nominee_data,
-                to_jsonb(ba) - 'user_id' AS bank_data,
-                to_jsonb(ass) - 'user_id' AS assignment_data,
-                to_jsonb(v) - 'user_id' AS verification_data,
-                to_jsonb(ap) - 'user_id' AS approval_data,
-                s.nonce, s.ciphertext, s.auth_tag
+      pool.query<MemberSearchResult>(
+        `SELECT m.id, m.member_number,
+                COALESCE(p.first_name, '') AS first_name,
+                COALESCE(p.last_name, '') AS last_name,
+                COALESCE(p.mobile_number, '') AS mobile_number,
+                m.registration_date,
+                COALESCE(m.registration_status, m.member_status, 'draft') AS status,
+                b.name AS branch_name
          FROM users AS m
          JOIN branches AS b ON b.id = m.branch_id
          LEFT JOIN member_personal_information AS p ON p.user_id = m.id
-         LEFT JOIN member_addresses AS a ON a.user_id = m.id
-         LEFT JOIN member_financials AS f ON f.user_id = m.id
-         LEFT JOIN member_kyc AS k ON k.user_id = m.id
-         LEFT JOIN member_nominees AS n ON n.user_id = m.id
-         LEFT JOIN member_bank_accounts AS ba ON ba.user_id = m.id
-         LEFT JOIN member_assignments AS ass ON ass.user_id = m.id
-         LEFT JOIN member_verification_consents AS v ON v.user_id = m.id
-         LEFT JOIN member_approvals AS ap ON ap.user_id = m.id
-         LEFT JOIN member_sensitive_data AS s ON s.user_id = m.id
          WHERE m.role = 'member' AND m.member_number IS NOT NULL
+           AND (
+             $3 = '' OR
+             strpos(lower(m.member_number), lower($3)) > 0 OR
+             strpos(lower(m.id::text), lower($3)) > 0 OR
+             strpos(lower(COALESCE(p.first_name, '')), lower($3)) > 0 OR
+             strpos(lower(COALESCE(p.last_name, '')), lower($3)) > 0 OR
+             strpos(lower(concat_ws(' ', p.first_name, p.last_name)), lower($3)) > 0 OR
+             (
+               length(regexp_replace($3, '[^0-9]', '', 'g')) >= 3 AND
+               strpos(
+                 regexp_replace(COALESCE(p.mobile_number, ''), '[^0-9]', '', 'g'),
+                 regexp_replace($3, '[^0-9]', '', 'g')
+               ) > 0
+             )
+           )
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT $1 OFFSET $2`,
-        [limit, offset],
+        [limit, offset, query.trim()],
       ),
       pool.query<{ count: string }>(
-        "SELECT COUNT(*) FROM users WHERE role = 'member' AND member_number IS NOT NULL",
+        `SELECT COUNT(*)
+         FROM users AS m
+         LEFT JOIN member_personal_information AS p ON p.user_id = m.id
+         WHERE m.role = 'member' AND m.member_number IS NOT NULL
+           AND (
+             $1 = '' OR
+             strpos(lower(m.member_number), lower($1)) > 0 OR
+             strpos(lower(m.id::text), lower($1)) > 0 OR
+             strpos(lower(COALESCE(p.first_name, '')), lower($1)) > 0 OR
+             strpos(lower(COALESCE(p.last_name, '')), lower($1)) > 0 OR
+             strpos(lower(concat_ws(' ', p.first_name, p.last_name)), lower($1)) > 0 OR
+             (
+               length(regexp_replace($1, '[^0-9]', '', 'g')) >= 3 AND
+               strpos(
+                 regexp_replace(COALESCE(p.mobile_number, ''), '[^0-9]', '', 'g'),
+                 regexp_replace($1, '[^0-9]', '', 'g')
+               ) > 0
+             )
+           )`,
+        [query.trim()],
       ),
     ]);
 
     return {
-      members: await Promise.all(membersResult.rows.map(toMember)),
+      members: membersResult.rows,
       total: Number(countResult.rows[0]?.count ?? 0),
     };
   }

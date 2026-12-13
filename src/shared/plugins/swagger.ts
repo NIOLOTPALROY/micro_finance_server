@@ -8,7 +8,7 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
       info: {
         title: "Micro Finance API",
         description:
-          "Microfinance backend for authentication, member registration, and personal loan applications.",
+          "Microfinance backend for authentication, member registration, employee management, HR workflows, and personal loan applications.",
         version: "1.0.0",
       },
       tags: [
@@ -21,6 +21,11 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
           name: "Employee management",
           description:
             "Admin-managed employee accounts and individual permission assignments.",
+        },
+        {
+          name: "HR workflows",
+          description:
+            "Admin-managed offer and joining letters, attendance, leave, salary, payroll, and HR reports.",
         },
         {
           name: "Member management",

@@ -16,26 +16,69 @@ export const EMPLOYEE_PERMISSIONS = [
 export type EmployeePermission = (typeof EMPLOYEE_PERMISSIONS)[number];
 export type EmployeeStatus = "active" | "inactive";
 
-export interface CreateEmployeeInput {
-  name: string;
+export interface EmployeeProfileInput {
+  first_name: string;
+  last_name: string;
+  mobile_number: string;
+  branch_id: string;
+  joining_date: string;
+  department: string;
+  designation: string;
+  date_of_birth?: string | null;
+  gender?: string | null;
+  emergency_contact?: string | null;
+  present_address?: string | null;
+  permanent_address?: string | null;
+  state?: string | null;
+  district?: string | null;
+  pin_code?: string | null;
+  reporting_manager?: string | null;
+  employment_type: string;
+  probation_period?: string | null;
+}
+
+export interface CreateEmployeeInput extends EmployeeProfileInput {
   email: string;
   password: string;
   permissions: EmployeePermission[];
 }
 
-export interface UpdateEmployeeInput {
-  name?: string;
+export interface UpdateEmployeeInput extends Partial<EmployeeProfileInput> {
+  email?: string;
   password?: string;
   status?: EmployeeStatus;
   permissions?: EmployeePermission[];
 }
 
-export interface Employee {
+export interface EmployeeSummary {
   id: string;
-  name: string;
+  employee_number: string;
+  first_name: string;
+  last_name: string;
   email: string;
+  mobile_number: string | null;
+  branch_id: string | null;
+  branch_name: string | null;
+  joining_date: string | null;
+  department: string | null;
+  designation: string | null;
   status: EmployeeStatus;
-  permissions: EmployeePermission[];
   created_at: Date;
   updated_at: Date;
+}
+
+export interface Employee extends EmployeeSummary {
+  name: string;
+  date_of_birth: string | null;
+  gender: string | null;
+  emergency_contact: string | null;
+  present_address: string | null;
+  permanent_address: string | null;
+  state: string | null;
+  district: string | null;
+  pin_code: string | null;
+  reporting_manager: string | null;
+  employment_type: string | null;
+  probation_period: string | null;
+  permissions: EmployeePermission[];
 }

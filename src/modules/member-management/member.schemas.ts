@@ -260,6 +260,58 @@ export const memberListQuerySchema = {
   },
 } as const;
 
+export const memberSearchBodySchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    page: { type: "integer", minimum: 1, default: 1 },
+    limit: { type: "integer", minimum: 1, maximum: 50, default: 12 },
+    q: {
+      type: "string",
+      maxLength: 100,
+      description: "Search member number, ID, name, or phone number.",
+    },
+  },
+} as const;
+
+export const memberSearchResponseSchema = {
+  type: "object",
+  required: ["data", "page", "limit", "total", "total_pages"],
+  properties: {
+    data: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "id",
+          "member_number",
+          "first_name",
+          "last_name",
+          "mobile_number",
+          "status",
+          "branch_name",
+        ],
+        properties: {
+          id: { type: "string", format: "uuid" },
+          member_number: { type: "string" },
+          first_name: { type: "string" },
+          last_name: { type: "string" },
+          mobile_number: { type: "string" },
+          registration_date: { anyOf: [{ type: "string" }, { type: "null" }] },
+          status: { type: "string" },
+          branch_name: { type: "string" },
+        },
+      },
+    },
+    page: { type: "integer" },
+    limit: { type: "integer" },
+    total: { type: "integer" },
+    total_pages: { type: "integer" },
+  },
+} as const;
+
+export const memberListResponseSchema = memberSearchResponseSchema;
+
 export const memberFileUploadBodySchema = {
   type: "object",
   additionalProperties: false,

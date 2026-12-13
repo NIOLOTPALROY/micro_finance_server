@@ -6,6 +6,7 @@ import fastifyCors from "@fastify/cors";
 import { registerAuthModule } from "./modules/auth";
 import { registerHealthModule } from "./modules/health";
 import { registerEmployeeManagementModule } from "./modules/employee-management";
+import { registerHrManagementModule } from "./modules/hr-management";
 import { registerBranchManagementModule } from "./modules/branch-management/index.js";
 import { registerMemberManagementModule } from "./modules/member-management";
 import { registerMemberAssessmentModule } from "./modules/member-assessment";
@@ -68,6 +69,7 @@ export async function buildApp() {
             await registerMemberManagementModule(api);
             await registerMemberAssessmentModule(api);
             await registerEmployeeManagementModule(api);
+            await registerHrManagementModule(api);
             await registerBranchManagementModule(api);
             await personalLoanApplicationRoutes(api);
         },

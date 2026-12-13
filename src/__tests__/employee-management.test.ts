@@ -5,16 +5,70 @@ import { pool } from "../shared/database/pool";
 import { buildApp } from "../app";
 import { requirePermission } from "../modules/auth/auth.middleware";
 import { EmployeeRepository } from "../modules/employee-management/employee.repository";
-import type { Employee } from "../modules/employee-management/employee.types";
+import type {
+  Employee,
+  EmployeeSummary,
+} from "../modules/employee-management/employee.types";
 
 const employee: Employee = {
   id: "00000000-0000-4000-8000-000000000003",
+  employee_number: "EMP-000001",
   name: "Test Employee",
+  first_name: "Test",
+  last_name: "Employee",
   email: "employee@example.test",
+  mobile_number: "9000000000",
+  branch_id: "00000000-0000-4000-8000-000000000004",
+  branch_name: "Main Branch",
+  joining_date: "2026-01-01",
+  department: "Operations",
+  designation: "Officer",
   status: "active",
+  date_of_birth: null,
+  gender: null,
+  emergency_contact: null,
+  present_address: null,
+  permanent_address: null,
+  state: null,
+  district: null,
+  pin_code: null,
+  reporting_manager: null,
+  employment_type: "Full-time",
+  probation_period: null,
   permissions: ["members.read"],
   created_at: new Date("2026-01-01T00:00:00Z"),
   updated_at: new Date("2026-01-01T00:00:00Z"),
+};
+
+const employeeInput = {
+  first_name: "Test",
+  last_name: "Employee",
+  email: employee.email,
+  password: "A-long-initial-password",
+  mobile_number: "9000000000",
+  branch_id: employee.branch_id,
+  joining_date: "2026-01-01",
+  department: "Operations",
+  designation: "Officer",
+  employment_type: "Full-time",
+  permissions: employee.permissions,
+};
+
+const employeeSummary: EmployeeSummary = {
+  id: employee.id,
+  employee_number: employee.employee_number,
+  first_name: employee.first_name,
+  last_name: employee.last_name,
+  email: employee.email,
+  mobile_number: employee.mobile_number,
+  branch_id: employee.branch_id,
+  branch_name: employee.branch_name,
+  joining_date: employee.joining_date,
+  department: employee.department,
+  designation: employee.designation,
+  status: employee.status,
+  created_at: employee.created_at,
+  updated_at: employee.updated_at,
 };
 
 function sessionCookie(response: {
@@ -74,12 +128,7 @@ describe("Employee management", () => {
   it("allows only admins to create employees", async () => {
     const unauthorized = await request(app.server)
       .post("/api/employees")
-      .send({
-        name: employee.name,
-        email: employee.email,
-        password: "A-long-initial-password",
-        permissions: ["members.read"],
-      });
+      .send(employeeInput);
     expect(unauthorized.status).toBe(401);
 
     const employeeSession = await request(app.server)
@@ -88,12 +137,7 @@ describe("Employee management", () => {
     const denied = await request(app.server)
       .post("/api/employees")
       .set("Cookie", sessionCookie(employeeSession))
-      .send({
-        name: employee.name,
-        email: employee.email,
-        password: "A-long-initial-password",
-        permissions: ["members.read"],
-      });
+      .send(employeeInput);
     expect(denied.status).toBe(403);
   });
 
@@ -108,12 +152,7 @@ describe("Employee management", () => {
       const response = await request(app.server)
         .post("/api/employees")
         .set("Cookie", sessionCookie(session))
-        .send({
-          name: employee.name,
-          email: employee.email,
-          password: "A-long-initial-password",
-          permissions: employee.permissions,
-        });
+        .send(employeeInput);
 
       expect(response.status).toBe(201);
       expect(response.body.employee).toMatchObject({
@@ -124,11 +163,90 @@ describe("Employee management", () => {
       expect(response.body.employee).not.toHaveProperty("password");
       expect(response.body.employee).not.toHaveProperty("password_hash");
       expect(create).toHaveBeenCalledWith(
-        expect.objectContaining({ permissions: ["members.read"] }),
+        expect.objectContaining({
+          first_name: "Test",
+          branch_id: employee.branch_id,
+          permissions: ["members.read"],
+        }),
         "00000000-0000-4000-8000-000000000001",
       );
     } finally {
       create.mockRestore();
+    }
+  });
+
+  it("returns a lightweight directory and loads the full profile on demand", async () => {
+    const list = vi
+      .spyOn(EmployeeRepository, "findPage")
+      .mockResolvedValue([employeeSummary]);
+    const find = vi
+      .spyOn(EmployeeRepository, "findById")
+      .mockResolvedValue(employee);
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const directory = await request(app.server)
+        .get("/api/employees")
+        .set("Cookie", sessionCookie(session));
+      expect(directory.status).toBe(200);
+      expect(directory.body.data[0]).toMatchObject({
+        employee_number: employee.employee_number,
+        branch_name: "Main Branch",
+      });
+      expect(directory.body.data[0]).not.toHaveProperty("permissions");
+      expect(directory.body.data[0]).not.toHaveProperty("present_address");
+
+      const profile = await request(app.server)
+        .get(`/api/employees/${employee.id}`)
+        .set("Cookie", sessionCookie(session));
+      expect(profile.status).toBe(200);
+      expect(profile.body.employee).toMatchObject({
+        first_name: "Test",
+        permissions: ["members.read"],
+      });
+      expect(list).toHaveBeenCalledOnce();
+      expect(find).toHaveBeenCalledWith(employee.id);
+    } finally {
+      list.mockRestore();
+      find.mockRestore();
+    }
+  });
+
+  it("updates profile, permissions and status and deactivates without deleting", async () => {
+    const update = vi
+      .spyOn(EmployeeRepository, "update")
+      .mockResolvedValue({ ...employee, status: "inactive" });
+    const deactivate = vi
+      .spyOn(EmployeeRepository, "deactivate")
+      .mockResolvedValue(true);
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const response = await request(app.server)
+        .patch(`/api/employees/${employee.id}`)
+        .set("Cookie", sessionCookie(session))
+        .send({ department: "Credit", status: "inactive", permissions: [] });
+      expect(response.status).toBe(200);
+      expect(response.body.employee.status).toBe("inactive");
+      expect(update).toHaveBeenCalledWith(
+        employee.id,
+        { department: "Credit", status: "inactive", permissions: [] },
+        "00000000-0000-4000-8000-000000000001",
+      );
+
+      const deleted = await request(app.server)
+        .delete(`/api/employees/${employee.id}`)
+        .set("Cookie", sessionCookie(session));
+      expect(deleted.status).toBe(204);
+      expect(deactivate).toHaveBeenCalledWith(
+        employee.id,
+        "00000000-0000-4000-8000-000000000001",
+      );
+    } finally {
+      update.mockRestore();
+      deactivate.mockRestore();
     }
   });
 
