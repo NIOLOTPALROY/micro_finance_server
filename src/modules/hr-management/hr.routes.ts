@@ -2,6 +2,12 @@ import type { FastifyInstance } from "fastify";
 import { requireRole } from "../auth/auth.middleware";
 import { HrRepository } from "./hr.repository";
 import {
+  configureHrTemplate,
+  createHrTemplateUpload,
+  HrTemplateStorageError,
+  listHrTemplates,
+} from "./hr-template-storage";
+import {
   acknowledgeJoiningLetterBodySchema,
   attendanceResponseSchema,
   createJoiningLetterBodySchema,
@@ -9,10 +15,12 @@ import {
   createOfferLetterBodySchema,
   createSalaryRecordBodySchema,
   createSalarySlipsBodySchema,
+  createHrTemplateUploadBodySchema,
   dataListResponseSchema,
   hrErrorResponseSchema,
   hrIdParamsSchema,
   hrMonthQuerySchema,
+  hrTemplateListResponseSchema,
   itemResponseSchema,
   joiningLetterResponseSchema,
   leaveRequestResponseSchema,
@@ -24,8 +32,10 @@ import {
   updateSalaryRecordBodySchema,
   updateSalarySlipBodySchema,
   upsertAttendanceBodySchema,
+  saveHrTemplateBodySchema,
 } from "./hr.schemas";
 import type {
+  CreateHrTemplateUploadInput,
   CreateLeaveRequestInput,
   CreateOfferLetterInput,
   CreateSalaryRecordInput,
@@ -36,6 +46,7 @@ import type {
   UpdateSalaryRecordInput,
   UpdateSalarySlipInput,
   UpsertAttendanceInput,
+  SaveHrTemplateInput,
 } from "./hr.types";
 
 interface IdParams {
@@ -97,6 +108,106 @@ function actorIdOrReply(
 }
 
 export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
+  app.get(
+    "/hr/templates",
+    {
+      preHandler: requireRole("admin"),
+      schema: {
+        summary: "List HR document templates",
+        description: "Returns configuration status for private offer and joining PDF templates.",
+        tags: ["HR templates"],
+        response: { 200: hrTemplateListResponseSchema },
+      },
+    },
+    async () => ({ data: await listHrTemplates() }),
+  );
+
+  app.post<{ Body: CreateHrTemplateUploadInput }>(
+    "/hr/templates/upload",
+    {
+      preHandler: requireRole("admin"),
+      schema: {
+        summary: "Create a private HR template upload",
+        description: "Creates a size-limited presigned POST to the private HR template prefix.",
+        tags: ["HR templates"],
+        body: createHrTemplateUploadBodySchema,
+        response: {
+          200: {
+            type: "object",
+            required: ["method", "file_field", "key", "url", "fields", "expires_in"],
+            properties: {
+              method: { type: "string", const: "POST" },
+              file_field: { type: "string", const: "file" },
+              key: { type: "string" },
+              url: { type: "string", format: "uri" },
+              fields: { type: "object", additionalProperties: { type: "string" } },
+              expires_in: { type: "integer" },
+            },
+          },
+          400: hrErrorResponseSchema,
+          503: hrErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      try {
+        return await createHrTemplateUpload(req.body);
+      } catch (error) {
+        if (error instanceof HrTemplateStorageError) {
+          return reply.status(error.statusCode).send({ error: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.post<{ Body: SaveHrTemplateInput }>(
+    "/hr/templates",
+    {
+      preHandler: requireRole("admin"),
+      schema: {
+        summary: "Configure an uploaded HR template",
+        description: "Verifies the uploaded private PDF, validates required AcroForm fields, and regenerates employee offer and joining documents when both templates are configured. Supported fields: employee_name, first_name, last_name, employee_id, email, mobile_number, joining_date, department, designation, branch_name, reporting_manager, employment_type, probation_period, bank_name, bank_branch_name, bank_account_holder_name, bank_account_number, bank_account_type, bank_ifsc_code, issue_date, basic_salary, monthly_salary. Salary fields use the latest salary record; monthly_salary is basic salary plus allowances, or blank when no salary is configured.",
+        tags: ["HR templates"],
+        body: saveHrTemplateBodySchema,
+        response: {
+          200: {
+            type: "object",
+            required: ["template"],
+            properties: {
+              template: {
+                type: "object",
+                required: ["type", "file_name", "updated_at"],
+                properties: {
+                  type: { type: "string", enum: ["offer", "joining"] },
+                  file_name: { type: "string" },
+                  updated_at: { type: "string", format: "date-time" },
+                },
+              },
+            },
+          },
+          400: hrErrorResponseSchema,
+          503: hrErrorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const template = await configureHrTemplate(
+          req.body.type,
+          req.body.key,
+          req.body.file_name,
+        );
+        return reply.send({ template });
+      } catch (error) {
+        if (error instanceof HrTemplateStorageError) {
+          return reply.status(error.statusCode).send({ error: error.message });
+        }
+        throw error;
+      }
+    },
+  );
+
   app.get(
     "/hr/offer-letters",
     {

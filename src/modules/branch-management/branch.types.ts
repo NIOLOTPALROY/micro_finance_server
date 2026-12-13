@@ -1,13 +1,13 @@
 export interface CreateBranchInput {
   code: string;
   name: string;
-  is_default?: boolean;
+  is_default?: false;
 }
 
 export interface UpdateBranchInput {
   code?: string;
   name?: string;
-  is_default?: boolean;
+  is_default?: false;
   is_active?: boolean;
 }
 

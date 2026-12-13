@@ -12,6 +12,7 @@ import { deleteMemberFiles } from "./member-file-storage";
 import type {
   CreateMemberInput,
   Member,
+  MemberRegistrationAgent,
   MemberSearchResult,
   UpdateMemberInput,
 } from "./member.types";
@@ -35,6 +36,9 @@ interface MemberSectionDefinition {
 interface MemberDatabaseRow extends QueryResultRow {
   id: string;
   branch_name: string;
+  registered_by_employee_id: string | null;
+  registered_by_employee_name: string | null;
+  registered_by_employee_number: string | null;
   personal_data: Record<string, unknown> | null;
   address_data: Record<string, unknown> | null;
   financial_data: Record<string, unknown> | null;
@@ -60,6 +64,7 @@ const memberColumns: ReadonlyArray<
   ["registration_date", "registration_date"],
   ["registration_status", "registration_status"],
   ["branch_id", "branch_id"],
+  ["registered_by_employee_id", "registered_by_employee_id"],
   ["member_status", "member_status"],
 ];
 
@@ -379,6 +384,10 @@ async function selectMember(
     `SELECT m.id, m.created_by, m.updated_by, m.created_at, m.updated_at,
             m.member_number, m.registration_date, m.registration_status,
             m.branch_id, m.member_status, b.name AS branch_name,
+            m.registered_by_employee_id,
+            NULLIF(CONCAT_WS(' ', agent_profile.first_name, agent_profile.last_name), '')
+              AS registered_by_employee_name,
+            agent_profile.employee_number AS registered_by_employee_number,
             to_jsonb(p) - 'user_id' AS personal_data,
             to_jsonb(a) - 'user_id' AS address_data,
             to_jsonb(f) - 'user_id' AS financial_data,
@@ -391,6 +400,10 @@ async function selectMember(
             s.nonce, s.ciphertext, s.auth_tag
      FROM users AS m
      JOIN branches AS b ON b.id = m.branch_id
+     LEFT JOIN users AS agent
+       ON agent.id = m.registered_by_employee_id AND agent.role = 'employee'
+     LEFT JOIN employee_profiles AS agent_profile
+       ON agent_profile.employee_id = agent.id
      LEFT JOIN member_personal_information AS p ON p.user_id = m.id
      LEFT JOIN member_addresses AS a ON a.user_id = m.id
      LEFT JOIN member_financials AS f ON f.user_id = m.id
@@ -671,6 +684,29 @@ async function getDefaultBranchId(
   return id;
 }
 
+async function findActiveRegistrationAgent(
+  client: PoolClient,
+  employeeId: string,
+): Promise<string | null> {
+  const result = await client.query<{ id: string }>(
+    `SELECT u.id
+     FROM users AS u
+     JOIN employee_profiles AS p ON p.employee_id = u.id
+     WHERE u.id = $1 AND u.role = 'employee'
+       AND COALESCE(u.employee_status, 'inactive') = 'active'
+     FOR SHARE OF u`,
+    [employeeId],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+function invalidRegistrationAgentError(): Error & { statusCode: number } {
+  return Object.assign(
+    new Error("Select an active employee as the registration agent"),
+    { statusCode: 400 },
+  );
+}
+
 export class MemberRepository {
   static async create(
     input: CreateMemberInput,
@@ -680,8 +716,17 @@ export class MemberRepository {
     try {
       await client.query("BEGIN");
       const branchId = await getDefaultBranchId(client, input.branch_id);
+      const requestedAgentId = input.registered_by_employee_id ?? actorId;
+      const requestedAgent = await findActiveRegistrationAgent(client, requestedAgentId);
+      if (input.registered_by_employee_id && !requestedAgent) {
+        throw invalidRegistrationAgentError();
+      }
+      const memberInput: CreateMemberInput = {
+        ...input,
+        registered_by_employee_id: requestedAgent,
+      };
       const columns = memberColumns.filter(
-        ([key]) => key !== "branch_id" && isProvided(input, key),
+        ([key]) => key !== "branch_id" && isProvided(memberInput, key),
       );
       const names = [
         "name",
@@ -694,7 +739,7 @@ export class MemberRepository {
       const values = [
         `${input.first_name.trim()} ${input.last_name.trim()}`,
         "member",
-        ...columns.map(([key]) => normalizeValue(key, input[key])),
+        ...columns.map(([key]) => normalizeValue(key, memberInput[key])),
         branchId,
         actorId,
         actorId,
@@ -757,6 +802,18 @@ export class MemberRepository {
     return MemberRepository.searchPage(page, limit, "");
   }
 
+  static async listRegistrationAgents(): Promise<MemberRegistrationAgent[]> {
+    const result = await pool.query<MemberRegistrationAgent>(
+      `SELECT p.employee_id AS id, p.employee_number, p.first_name, p.last_name
+       FROM employee_profiles AS p
+       JOIN users AS u ON u.id = p.employee_id
+       WHERE u.role = 'employee'
+         AND COALESCE(u.employee_status, 'inactive') = 'active'
+       ORDER BY p.first_name, p.last_name, p.employee_number`,
+    );
+    return result.rows;
+  }
+
   static async searchPage(
     page: number,
     limit: number,
@@ -771,10 +828,17 @@ export class MemberRepository {
                 COALESCE(p.mobile_number, '') AS mobile_number,
                 m.registration_date,
                 COALESCE(m.registration_status, m.member_status, 'draft') AS status,
-                b.name AS branch_name
+                b.name AS branch_name,
+                NULLIF(CONCAT_WS(' ', agent_profile.first_name, agent_profile.last_name), '')
+                  AS registered_by_employee_name,
+                agent_profile.employee_number AS registered_by_employee_number
          FROM users AS m
          JOIN branches AS b ON b.id = m.branch_id
          LEFT JOIN member_personal_information AS p ON p.user_id = m.id
+         LEFT JOIN users AS agent
+           ON agent.id = m.registered_by_employee_id AND agent.role = 'employee'
+         LEFT JOIN employee_profiles AS agent_profile
+           ON agent_profile.employee_id = agent.id
          WHERE m.role = 'member' AND m.member_number IS NOT NULL
            AND (
              $3 = '' OR
@@ -833,6 +897,15 @@ export class MemberRepository {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const updateInput: UpdateMemberInput = { ...input };
+      if (input.registered_by_employee_id) {
+        const activeAgent = await findActiveRegistrationAgent(
+          client,
+          input.registered_by_employee_id,
+        );
+        if (!activeAgent) throw invalidRegistrationAgentError();
+        updateInput.registered_by_employee_id = activeAgent;
+      }
       const locked = await client.query<{ id: string }>(
         `SELECT id
          FROM users
@@ -852,13 +925,13 @@ export class MemberRepository {
       }
 
       const columns = memberColumns.filter(
-        ([key]) => key !== "branch_id" && isProvided(input, key),
+        ([key]) => key !== "branch_id" && isProvided(updateInput, key),
       );
       const values: unknown[] = [actorId];
       const assignments = ["updated_by = $1", "updated_at = NOW()"];
 
       for (const [key, column] of columns) {
-        values.push(normalizeValue(key, input[key]));
+        values.push(normalizeValue(key, updateInput[key]));
         const parameter = `$${values.length}`;
         assignments.push(`${column} = ${parameter}`);
       }

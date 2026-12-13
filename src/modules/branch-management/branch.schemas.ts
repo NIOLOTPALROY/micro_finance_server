@@ -32,8 +32,8 @@ export const createBranchBodySchema = {
     name: branchName,
     is_default: {
       type: "boolean",
-      description:
-        "Make this branch the default for member registration. This replaces the existing default.",
+      const: false,
+      description: "Must be false; the Microfinance MAIN branch is the permanent default.",
     },
   },
 } as const;
@@ -51,13 +51,13 @@ export const updateBranchBodySchema = {
     name: branchName,
     is_default: {
       type: "boolean",
-      description:
-        "A default branch cannot be unset directly. Set another branch as default to move the default.",
+      const: false,
+      description: "The permanent Microfinance MAIN default cannot be moved.",
     },
     is_active: {
       type: "boolean",
       description:
-        "Inactive branches cannot be assigned to new member registrations.",
+        "Set false to deactivate, or true to reactivate an inactive branch. Inactive branches cannot be assigned to new member registrations.",
     },
   },
 } as const;
@@ -77,7 +77,10 @@ export const branchResponseSchema = {
     id: { type: "string", format: "uuid" },
     code: { type: "string" },
     name: { type: "string" },
-    is_default: { type: "boolean" },
+    is_default: {
+      type: "boolean",
+      description: "True only for the permanent MAIN (Microfinance) root branch.",
+    },
     is_active: { type: "boolean" },
     created_at: { type: "string", format: "date-time" },
     updated_at: { type: "string", format: "date-time" },

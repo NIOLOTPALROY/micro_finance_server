@@ -5,6 +5,7 @@ import { pool } from "../shared/database/pool";
 import { buildApp } from "../app";
 import { requirePermission } from "../modules/auth/auth.middleware";
 import { EmployeeRepository } from "../modules/employee-management/employee.repository";
+import { HrTemplateStorageError } from "../modules/hr-management/hr-template-storage";
 import type {
   Employee,
   EmployeeSummary,
@@ -35,7 +36,15 @@ const employee: Employee = {
   reporting_manager: null,
   employment_type: "Full-time",
   probation_period: null,
+  bank_name: "Example Bank",
+  bank_branch_name: "Main Branch",
+  bank_account_holder_name: "Test Employee",
+  bank_account_number: "123456789012",
+  bank_account_type: "Savings",
+  bank_ifsc_code: "EXAM0000123",
   permissions: ["members.read"],
+  offer_letter_available: true,
+  joining_letter_available: false,
   created_at: new Date("2026-01-01T00:00:00Z"),
   updated_at: new Date("2026-01-01T00:00:00Z"),
 };
@@ -67,6 +76,8 @@ const employeeSummary: EmployeeSummary = {
   department: employee.department,
   designation: employee.designation,
   status: employee.status,
+  offer_letter_available: true,
+  joining_letter_available: false,
   created_at: employee.created_at,
   updated_at: employee.updated_at,
 };
@@ -121,8 +132,19 @@ describe("Employee management", () => {
     const createOperation = JSON.stringify(
       specification.paths?.["/api/employees"]?.post ?? {},
     );
+    const employeeProfileOperation = JSON.stringify(
+      specification.paths?.["/api/employees/{id}"]?.get ?? {},
+    );
+    const updateOperation = JSON.stringify(
+      specification.paths?.["/api/employees/{id}"]?.patch ?? {},
+    );
     expect(createOperation).toContain("members.read");
     expect(createOperation).toContain("member_files.upload");
+    for (const operation of [createOperation, employeeProfileOperation, updateOperation]) {
+      expect(operation).toContain("bank_account_number");
+      expect(operation).toContain("Encrypted at rest.");
+      expect(operation).toContain("MEMBER_DATA_ENCRYPTION_KEY");
+    }
   });
 
   it("allows only admins to create employees", async () => {
@@ -160,6 +182,7 @@ describe("Employee management", () => {
         email: employee.email,
         permissions: employee.permissions,
       });
+
       expect(response.body.employee).not.toHaveProperty("password");
       expect(response.body.employee).not.toHaveProperty("password_hash");
       expect(create).toHaveBeenCalledWith(
@@ -170,6 +193,31 @@ describe("Employee management", () => {
         }),
         "00000000-0000-4000-8000-000000000001",
       );
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it("reports failed HR generation instead of returning a successful employee create", async () => {
+    const create = vi
+      .spyOn(EmployeeRepository, "create")
+      .mockRejectedValue(
+        new HrTemplateStorageError(
+          "Employee changes were rolled back because HR documents could not be generated.",
+          503,
+        ),
+      );
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const response = await request(app.server)
+        .post("/api/employees")
+        .set("Cookie", sessionCookie(session))
+        .send(employeeInput);
+
+      expect(response.status).toBe(503);
+      expect(response.body.error).toContain("Employee changes were rolled back");
     } finally {
       create.mockRestore();
     }
@@ -193,9 +241,12 @@ describe("Employee management", () => {
       expect(directory.body.data[0]).toMatchObject({
         employee_number: employee.employee_number,
         branch_name: "Main Branch",
+        offer_letter_available: true,
+        joining_letter_available: false,
       });
       expect(directory.body.data[0]).not.toHaveProperty("permissions");
       expect(directory.body.data[0]).not.toHaveProperty("present_address");
+      expect(directory.body.data[0]).not.toHaveProperty("bank_account_number");
 
       const profile = await request(app.server)
         .get(`/api/employees/${employee.id}`)
@@ -204,6 +255,7 @@ describe("Employee management", () => {
       expect(profile.body.employee).toMatchObject({
         first_name: "Test",
         permissions: ["members.read"],
+        bank_account_number: "123456789012",
       });
       expect(list).toHaveBeenCalledOnce();
       expect(find).toHaveBeenCalledWith(employee.id);
@@ -227,12 +279,22 @@ describe("Employee management", () => {
       const response = await request(app.server)
         .patch(`/api/employees/${employee.id}`)
         .set("Cookie", sessionCookie(session))
-        .send({ department: "Credit", status: "inactive", permissions: [] });
+        .send({
+          department: "Credit",
+          status: "inactive",
+          permissions: [],
+          bank_account_number: "999999999999",
+        });
       expect(response.status).toBe(200);
       expect(response.body.employee.status).toBe("inactive");
       expect(update).toHaveBeenCalledWith(
         employee.id,
-        { department: "Credit", status: "inactive", permissions: [] },
+        {
+          department: "Credit",
+          status: "inactive",
+          permissions: [],
+          bank_account_number: "999999999999",
+        },
         "00000000-0000-4000-8000-000000000001",
       );
 

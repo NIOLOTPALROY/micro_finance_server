@@ -81,6 +81,7 @@ export interface MemberRegistrationDetails {
   registration_date?: string;
   registration_status?: RegistrationStatus;
   branch_id?: string;
+  registered_by_employee_id?: string | null;
   member_category?: string | null;
   member_status?: RegistrationStatus;
 }
@@ -233,6 +234,8 @@ export interface Member extends Omit<
   communication_consent_recorded_by: string | null;
   reviewed_by: string | null;
   approved_by: string | null;
+  registered_by_employee_name: string | null;
+  registered_by_employee_number: string | null;
   created_at: Date;
   updated_at: Date;
   reviewed_at: Date | null;
@@ -257,4 +260,13 @@ export interface MemberSearchResult {
   registration_date: string | null;
   status: string;
   branch_name: string;
+  registered_by_employee_name: string | null;
+  registered_by_employee_number: string | null;
+}
+
+export interface MemberRegistrationAgent {
+  id: string;
+  employee_number: string;
+  first_name: string;
+  last_name: string;
 }

@@ -3,6 +3,7 @@ import request from "supertest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app";
 import { HrRepository } from "../modules/hr-management/hr.repository";
+import * as HrTemplateStorage from "../modules/hr-management/hr-template-storage";
 
 const employeeId = "00000000-0000-4000-8000-000000000003";
 
@@ -58,6 +59,17 @@ describe("HR workflows", () => {
     expect(specification.paths?.["/api/hr/reports"]?.get?.summary).toBe(
       "Get monthly HR report",
     );
+    expect(specification.paths?.["/api/hr/templates"]?.get?.summary).toBe(
+      "List HR document templates",
+    );
+    expect(specification.paths?.["/api/hr/templates/upload"]?.post?.summary).toBe(
+      "Create a private HR template upload",
+    );
+    const templateContract = JSON.stringify(
+      specification.paths?.["/api/hr/templates"]?.post ?? {},
+    );
+    expect(templateContract).toContain("basic_salary");
+    expect(templateContract).toContain("monthly_salary");
   });
 
   it("restricts the HR data endpoints to administrators", async () => {
@@ -83,6 +95,43 @@ describe("HR workflows", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ data: [] });
     expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("returns the configured status of both private PDF templates", async () => {
+    const list = vi.spyOn(HrTemplateStorage, "listHrTemplates").mockResolvedValue([
+      { type: "offer", file_name: "offer.pdf", updated_at: new Date(), configured: true },
+      { type: "joining", file_name: null, updated_at: null, configured: false },
+    ]);
+    const session = await request(app.server).post("/__tests__/admin-session").send();
+    const response = await request(app.server)
+      .get("/api/hr/templates")
+      .set("Cookie", sessionCookie(session));
+
+    expect(response.status).toBe(200);
+    expect(response.body.data).toHaveLength(2);
+    expect(response.body.data[0]).toMatchObject({
+      type: "offer",
+      configured: true,
+      file_name: "offer.pdf",
+    });
+    expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("validates template upload request content type before creating an S3 upload", async () => {
+    const createUpload = vi.spyOn(HrTemplateStorage, "createHrTemplateUpload");
+    const session = await request(app.server).post("/__tests__/admin-session").send();
+    const response = await request(app.server)
+      .post("/api/hr/templates/upload")
+      .set("Cookie", sessionCookie(session))
+      .send({
+        type: "offer",
+        file_name: "offer.pdf",
+        content_type: "text/plain",
+        content_length: 128,
+      });
+
+    expect(response.status).toBe(400);
+    expect(createUpload).not.toHaveBeenCalled();
   });
 
   it("rejects malformed monthly report filters before querying", async () => {

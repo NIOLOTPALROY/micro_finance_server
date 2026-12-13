@@ -10,7 +10,10 @@ The backend currently provides:
 
 - **Authentication** for staff and member users using cookie-based sessions.
 - **Employee management** for admin-created employee accounts with individual
-  permissions for member and member-file operations.
+  permissions for member and member-file operations, encrypted bank details,
+  and generated HR letters.
+- **HR workflows** for offer/joining letters, attendance, leave, salary records,
+  payroll slips, and reports.
 - **Branch management** for maintaining active branches and the default
   registration branch.
 - **Member assessment** groundwork for consent-gated credit bureau checks.
@@ -157,7 +160,7 @@ staged deployment, see [CI/CD Guidelines](./docs/cicd-guidelines.md).
 | --- | --- | --- |
 | `DATABASE_URL` | Full PostgreSQL connection string, including host, port, database, and credentials | Required |
 | `SESSION_SECRET` | Secret used to sign session cookies | Development fallback |
-| `MEMBER_DATA_ENCRYPTION_KEY` | 32-byte hex key for sensitive member data | Required for sensitive data |
+| `MEMBER_DATA_ENCRYPTION_KEY` | 32-byte hex key for sensitive member and employee bank data | Required for sensitive data |
 | `AWS_REGION` | AWS region containing the S3 bucket | Required for S3 file storage |
 | `AWS_S3_BUCKET` | Private S3 bucket name | Required for S3 file storage |
 | `AWS_S3_IMAGES_PREFIX` | S3 key prefix for member photographs | `members/images` |
@@ -166,6 +169,9 @@ staged deployment, see [CI/CD Guidelines](./docs/cicd-guidelines.md).
 | `AWS_S3_DOWNLOAD_URL_TTL_SECONDS` | Lifetime of signed download URLs | `300` |
 | `AWS_S3_MAX_IMAGE_BYTES` | Maximum image size | `5242880` |
 | `AWS_S3_MAX_DOCUMENT_BYTES` | Maximum document size | `10485760` |
+| `AWS_S3_HR_TEMPLATES_PREFIX` | Private HR PDF template prefix | `hr/templates` |
+| `AWS_S3_HR_DOCUMENTS_PREFIX` | Private generated employee document prefix | `hr/employee-documents` |
+| `AWS_S3_MAX_HR_PDF_BYTES` | Maximum template or generated PDF size | `10485760` |
 | `PORT` | HTTP port | `3001` |
 | `HOST` | Address to bind the server to | `0.0.0.0` |
 | `NODE_ENV` | Runtime environment | `development` |
@@ -183,7 +189,9 @@ objects exist, belong to the correct prefix, and meet the configured size and
 content-type rules.
 
 Grant the application IAM role `s3:PutObject` and `s3:GetObject` for objects
-under both configured prefixes. The service does not need public bucket access.
+under the configured member and HR prefixes. HR template objects and generated
+employee PDFs use separate prefixes from member files. The service does not
+need public bucket access.
 If you grant `s3:ListBucket` so missing-object checks return a not-found response,
 scope it to this bucket and the configured prefixes. Do not use long-lived AWS
 credentials in production.
@@ -197,11 +205,90 @@ The upload form accepts JPEG, PNG, and WebP images, plus PDF, JPEG, and PNG
 documents. Keep the environment prefixes distinct. AWS credentials are not
 required in `.env` when the application runs with an IAM role.
 
+## Employee bank details and HR PDF templates
+
+Employee bank fields (`bank_name`, `bank_branch_name`,
+`bank_account_holder_name`, `bank_account_number`, `bank_account_type`, and
+`bank_ifsc_code`) are accepted and returned by the admin employee profile
+create, update, and get APIs. They are encrypted together with AES-256-GCM in
+`employee_profiles`; the employee list does not include them. Set
+`MEMBER_DATA_ENCRYPTION_KEY` to a 32-byte hex key before writing bank details.
+Migration `017_employee_bank_and_hr_documents.sql` adds the encrypted fields
+and HR template/document records.
+
+Admins configure private AcroForm PDFs using:
+
+- `GET /hr/templates`
+- `POST /hr/templates/upload` with `{type, file_name, content_type:
+  "application/pdf", content_length}`; upload the file as multipart field
+  `file` to the returned presigned POST.
+- `POST /hr/templates` with `{type, key, file_name}` to verify and save the
+  uploaded template.
+- `GET /employees/:id/documents/:type/download` (`type` is `offer` or
+  `joining`) to get a short-lived signed URL.
+
+Both templates must be configured before employee PDFs are generated. Saving
+or replacing either template regenerates both letters for existing employees;
+employee create/update regenerates both within the employee transaction. The
+supported AcroForm field names are `employee_name`, `first_name`, `last_name`,
+`employee_id`, `email`, `mobile_number`, `joining_date`, `department`,
+`designation`, `branch_name`, `reporting_manager`, `employment_type`,
+`probation_period`, `bank_name`, `bank_branch_name`,
+`bank_account_holder_name`, `bank_account_number`, `bank_account_type`,
+`bank_ifsc_code`, `issue_date`, `basic_salary`, and `monthly_salary`.
+The `employee_id` placeholder is populated with the human-readable employee
+number (for example, `EMP-000001`).
+Required fields are employee name, first/last name, employee ID, email, mobile
+number, joining date, department, designation, branch name, and issue date.
+Salary fields are optional; they use the latest salary record, where
+`monthly_salary` is basic salary plus allowances, and are blank when no salary
+is configured. Employee list records expose only the
+`offer_letter_available` and `joining_letter_available` booleans.
+
 ## API documentation
 
 API endpoints, schemas, and examples are maintained in Swagger rather than
 duplicated in this README. Start the service and open
 `http://localhost:3001/docs` to view the current documentation.
+
+Personal-loan applications use two approval stages. `POST
+/api/personal-loan-applications/{id}/decision` accepts either
+`{ "decision": "accept" }` or `{ "decision": "reject", "note": "Reason" }`;
+rejection requires a nonblank note. Acceptance moves the application to
+`Pending Disbursement`.
+`POST /api/personal-loan-applications/{id}/disburse` creates the account and
+schedule and records the second-stage approval, while
+`POST /api/personal-loan-applications/{id}/disbursement-rejection` records a
+second-stage rejection and requires a nonblank note. Application list records
+expose nullable `applicationDecision`, `applicationDecisionByName`,
+`applicationDecisionAt`, `applicationDecisionNote`, `disbursementDecision`,
+`disbursementDecisionByName`, `disbursementDecisionAt`, and
+`disbursementDecisionNote` audit fields. A completed photo proof is required
+before the second-stage approval can create an account.
+
+The employee mobile workflow uses the existing cookie-based employee login:
+
+1. `POST /api/auth/login` with employee credentials and retain the session
+   cookie using a React Native cookie manager.
+2. `GET /api/mobile/loan-applications?page=1&limit=20` to browse applications.
+   The endpoint supports `search` and `status` filters and returns pagination
+   metadata. Use `GET /api/personal-loan-applications/{id}` for full details.
+3. `POST /api/mobile/loan-applications/{id}/disbursement-proof/upload` with
+   `{ "fileName": "member-proof.jpg", "contentType": "image/jpeg",
+   "fileSize": 245678 }`. Post every returned `upload.fields` entry and the
+   image as `upload.fileField` to `upload.url` using multipart FormData.
+4. `POST /api/mobile/loan-applications/{id}/disbursement-proof/complete` with
+   `{ "proofId": "<proof.id>" }` to verify and register the uploaded image.
+5. Loan reviewers use
+   `GET /api/personal-loan-applications/{id}/disbursement-proof` to view the
+   current proof through a short-lived private S3 URL before approving.
+
+Proof images are limited to JPEG, PNG, or WebP up to 10 MiB. They are uploaded
+directly to the private S3 bucket using short-lived POST forms, checked for
+size, encryption, and image signature, then copied to a separate verified key.
+Configure the bucket CORS policy to allow the mobile app's origin to POST to
+S3, and an S3 lifecycle rule to expire uncompleted objects under the `pending/`
+proof prefix.
 
 ## Database
 
@@ -226,6 +313,27 @@ Migrations are in `src/db/migrations/`:
    timestamps for branch administration.
 10. `010_add_member_credit_bureau_checks.sql` — adds credit-check history and
     the employee credit-check permission.
+11. `011_restore_default_branch.sql` — restores the required default branch.
+12. `012_typed_member_file_references.sql` — adds typed references for member
+    files.
+13. `013_personal_loan_applications.sql` — adds personal loan application
+    storage.
+14. `014_employee_profiles.sql` — adds employee profile details.
+15. `015_hr_workflows.sql` — adds attendance, leave, salary, and HR workflow
+    storage.
+16. `016_fix_microfinance_root_branch.sql` — repairs the Microfinance root
+    branch defaults.
+17. `017_employee_bank_and_hr_documents.sql` — stores encrypted employee bank
+    details and generated HR document metadata.
+18. `018_member_registration_agent.sql` — records the employee selected as a
+    member's registration agent.
+19. `019_personal_loan_accounts.sql` — persists personal-loan review decisions,
+    disbursements, installment schedules, and repayment transactions.
+20. `020_personal_loan_two_stage_approval.sql` — records application acceptance
+    or rejection, moves accepted applications into the disbursement queue, and
+    persists the separate disbursement approval or rejection audit.
+21. `021_personal_loan_disbursement_proofs.sql` — tracks private agent-uploaded
+    loan delivery proof images and their upload status.
 
 Run migrations with:
 

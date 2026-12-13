@@ -93,6 +93,10 @@ export const memberProperties = {
   },
   registration_status: { type: "string", enum: REGISTRATION_STATUSES },
   branch_id: { type: "string", format: "uuid" },
+  registered_by_employee_id: {
+    anyOf: [{ type: "string", format: "uuid" }, { type: "null" }],
+    description: "Active employee selected as the member registration agent.",
+  },
   member_category: nullableString(100),
   member_status: { type: "string", enum: REGISTRATION_STATUSES },
 
@@ -290,6 +294,8 @@ export const memberSearchResponseSchema = {
           "mobile_number",
           "status",
           "branch_name",
+          "registered_by_employee_name",
+          "registered_by_employee_number",
         ],
         properties: {
           id: { type: "string", format: "uuid" },
@@ -300,6 +306,8 @@ export const memberSearchResponseSchema = {
           registration_date: { anyOf: [{ type: "string" }, { type: "null" }] },
           status: { type: "string" },
           branch_name: { type: "string" },
+          registered_by_employee_name: { anyOf: [{ type: "string" }, { type: "null" }] },
+          registered_by_employee_number: { anyOf: [{ type: "string" }, { type: "null" }] },
         },
       },
     },
@@ -311,6 +319,26 @@ export const memberSearchResponseSchema = {
 } as const;
 
 export const memberListResponseSchema = memberSearchResponseSchema;
+
+export const memberRegistrationAgentsResponseSchema = {
+  type: "object",
+  required: ["data"],
+  properties: {
+    data: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "employee_number", "first_name", "last_name"],
+        properties: {
+          id: { type: "string", format: "uuid" },
+          employee_number: { type: "string" },
+          first_name: { type: "string" },
+          last_name: { type: "string" },
+        },
+      },
+    },
+  },
+} as const;
 
 export const memberFileUploadBodySchema = {
   type: "object",

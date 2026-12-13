@@ -1,6 +1,13 @@
 import type { FastifyInstance } from "fastify";
 import { requireRole } from "../auth/auth.middleware";
 import { EmployeeRepository } from "./employee.repository";
+import { EmployeeBankEncryptionConfigurationError } from "./employee-bank-data";
+import {
+  createHrDocumentDownload,
+  employeeDocumentKey,
+  HrTemplateStorageError,
+  type HrDocumentType,
+} from "../hr-management/hr-template-storage";
 import {
   createEmployeeBodySchema,
   employeeIdParamsSchema,
@@ -16,6 +23,26 @@ import type {
 interface EmployeeIdParams {
   id: string;
 }
+
+interface EmployeeDocumentParams extends EmployeeIdParams {
+  type: HrDocumentType;
+}
+
+const employeeDocumentParamsSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "type"],
+  properties: {
+    id: { type: "string", format: "uuid" },
+    type: { type: "string", enum: ["offer", "joining"] },
+  },
+} as const;
+
+const errorResponseSchema = {
+  type: "object",
+  required: ["error"],
+  properties: { error: { type: "string" } },
+} as const;
 
 function postgresErrorCode(error: unknown): string | undefined {
   if (
@@ -42,6 +69,16 @@ function sendEmployeeWriteError(
       .status(400)
       .send({ error: "The selected branch or account is no longer available." });
   }
+  if (error instanceof HrTemplateStorageError) {
+    return reply.status(error.statusCode).send({ error: error.message });
+  }
+  if (
+    error instanceof Error &&
+    "statusCode" in error &&
+    typeof error.statusCode === "number"
+  ) {
+    return reply.status(error.statusCode).send({ error: error.message });
+  }
   throw error;
 }
 
@@ -53,7 +90,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       schema: {
         summary: "Create an employee",
         description:
-          "Creates an active employee login, profile, branch assignment, and selected permissions.",
+          "Creates an active employee login, profile, branch assignment, selected permissions, and optional bank details. Bank details are encrypted at rest; MEMBER_DATA_ENCRYPTION_KEY must be configured when bank details are provided.",
         tags: ["Employee management"],
         body: createEmployeeBodySchema,
         response: {
@@ -68,6 +105,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
             required: ["error"],
             properties: { error: { type: "string" } },
           },
+          503: errorResponseSchema,
         },
       },
     },
@@ -107,7 +145,8 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       preHandler: requireRole("admin"),
       schema: {
         summary: "Get an employee",
-        description: "Returns a full employee profile and its assigned permissions.",
+        description:
+          "Returns a full employee profile, assigned permissions, and bank details. Bank details are encrypted at rest and require MEMBER_DATA_ENCRYPTION_KEY to be configured.",
         tags: ["Employee management"],
         params: employeeIdParamsSchema,
         response: {
@@ -117,15 +156,62 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
             required: ["error"],
             properties: { error: { type: "string" } },
           },
+          503: errorResponseSchema,
         },
       },
     },
     async (req, reply) => {
-      const employee = await EmployeeRepository.findById(req.params.id);
-      if (!employee) {
-        return reply.status(404).send({ error: "Employee not found" });
+      try {
+        const employee = await EmployeeRepository.findById(req.params.id);
+        if (!employee) {
+          return reply.status(404).send({ error: "Employee not found" });
+        }
+        return reply.send({ employee });
+      } catch (error) {
+        if (error instanceof EmployeeBankEncryptionConfigurationError) {
+          return reply.status(error.statusCode).send({ error: error.message });
+        }
+        throw error;
       }
-      return reply.send({ employee });
+    },
+  );
+
+  app.get<{ Params: EmployeeDocumentParams }>(
+    "/employees/:id/documents/:type/download",
+    {
+      preHandler: requireRole("admin"),
+      schema: {
+        summary: "Download an employee HR document",
+        description: "Returns a short-lived URL for a privately stored generated offer or joining PDF.",
+        tags: ["Employee management"],
+        params: employeeDocumentParamsSchema,
+        response: {
+          200: {
+            type: "object",
+            required: ["url", "expires_in"],
+            properties: {
+              url: { type: "string", format: "uri" },
+              expires_in: { type: "integer" },
+            },
+          },
+          404: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (req, reply) => {
+      try {
+        const key = await employeeDocumentKey(req.params.id, req.params.type);
+        if (!key) {
+          return reply.status(404).send({ error: "Generated employee document is not available." });
+        }
+        return await createHrDocumentDownload(req.params.type, key);
+      } catch (error) {
+        if (error instanceof HrTemplateStorageError) {
+          return reply.status(error.statusCode).send({ error: error.message });
+        }
+        throw error;
+      }
     },
   );
 
@@ -136,7 +222,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       schema: {
         summary: "Update an employee",
         description:
-          "Updates profile details, branch assignment, active status, password, and/or the complete permission assignment.",
+          "Updates profile details, branch assignment, active status, password, and/or the complete permission assignment. Bank details may be updated or cleared with null values; they are encrypted at rest and require MEMBER_DATA_ENCRYPTION_KEY to be configured.",
         tags: ["Employee management"],
         params: employeeIdParamsSchema,
         body: updateEmployeeBodySchema,
@@ -157,6 +243,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
             required: ["error"],
             properties: { error: { type: "string" } },
           },
+          503: errorResponseSchema,
         },
       },
     },

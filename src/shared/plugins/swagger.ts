@@ -8,14 +8,14 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
       info: {
         title: "Micro Finance API",
         description:
-          "Microfinance backend for authentication, member registration, employee management, HR workflows, and personal loan applications.",
+          "Cookie-session API for microfinance operations. Admin endpoints manage branches, employees, and HR workflows; authenticated users access member and loan operations.",
         version: "1.0.0",
       },
       tags: [
         {
           name: "Branch management",
           description:
-            "Admin-managed branch records and default branch configuration.",
+            "Admin-managed branch records; Microfinance (MAIN) is the permanent default root.",
         },
         {
           name: "Employee management",
