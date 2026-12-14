@@ -14,6 +14,20 @@ export type AttendanceStatus =
 export type LeaveStatus = "pending" | "approved" | "rejected";
 export type SalaryMethod = "fixed_monthly" | "attendance_based";
 export type SalaryPaymentStatus = "draft" | "approved" | "paid";
+export type HrDocumentType = "offer" | "joining";
+
+export interface CreateHrTemplateUploadInput {
+  type: HrDocumentType;
+  file_name: string;
+  content_type: "application/pdf";
+  content_length: number;
+}
+
+export interface SaveHrTemplateInput {
+  type: HrDocumentType;
+  key: string;
+  file_name: string;
+}
 
 export interface SalaryComponent {
   name: string;

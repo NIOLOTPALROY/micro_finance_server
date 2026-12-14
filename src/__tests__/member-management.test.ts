@@ -74,6 +74,10 @@ describe("Member management personal information", () => {
     expect(documentedOperation).toContain("member_kyc");
     expect(documentedOperation).toContain("member_nominees");
     expect(documentedOperation).toContain("member_bank_accounts");
+    expect(documentedOperation).toContain("registered_by_employee_id");
+    expect(
+      app.swagger().paths?.["/api/members/registration-agents"]?.get?.summary,
+    ).toBe("List employee registration agents");
     expect(searchOperation?.summary).toBe("Search members");
     expect(JSON.stringify(searchOperation ?? {})).toContain(
       "lightweight member summary",
@@ -81,6 +85,38 @@ describe("Member management personal information", () => {
     expect(JSON.stringify(searchOperation ?? {})).toContain("total_pages");
     expect(listOperation?.description).toContain("member summary only");
     expect(JSON.stringify(listOperation ?? {})).toContain("total_pages");
+  });
+
+  it("lists active employee agents for member registration", async () => {
+    const listAgents = vi
+      .spyOn(MemberRepository, "listRegistrationAgents")
+      .mockResolvedValue([{
+        id: "00000000-0000-4000-8000-000000000006",
+        employee_number: "EMP-000006",
+        first_name: "Ravi",
+        last_name: "Kumar",
+      }]);
+
+    try {
+      const sessionResponse = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const cookie = sessionResponse.headers["set-cookie"];
+      const response = await request(app.server)
+        .get("/api/members/registration-agents")
+        .set("Cookie", Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""));
+
+      expect(response.status).toBe(200);
+      expect(response.body.data).toEqual([{
+        id: "00000000-0000-4000-8000-000000000006",
+        employee_number: "EMP-000006",
+        first_name: "Ravi",
+        last_name: "Kumar",
+      }]);
+      expect(listAgents).toHaveBeenCalledOnce();
+    } finally {
+      listAgents.mockRestore();
+    }
   });
 
   it("returns only a lightweight summary from the default member list", async () => {
@@ -96,6 +132,8 @@ describe("Member management personal information", () => {
           registration_date: "2026-01-15",
           status: "approved",
           branch_name: "Central",
+          registered_by_employee_name: null,
+          registered_by_employee_number: null,
         }],
         total: 1,
       });
@@ -122,6 +160,8 @@ describe("Member management personal information", () => {
         registration_date: "2026-01-15",
         status: "approved",
         branch_name: "Central",
+        registered_by_employee_name: null,
+        registered_by_employee_number: null,
       });
       expect(response.body.data[0]).not.toHaveProperty("present_address");
       expect(response.body.data[0]).not.toHaveProperty("date_of_birth");
@@ -144,6 +184,8 @@ describe("Member management personal information", () => {
           registration_date: "2026-01-15",
           status: "approved",
           branch_name: "Central",
+          registered_by_employee_name: null,
+          registered_by_employee_number: null,
         }],
         total: 25,
       });

@@ -19,6 +19,7 @@ import {
   memberIdParamsSchema,
   memberListQuerySchema,
   memberListResponseSchema,
+  memberRegistrationAgentsResponseSchema,
   memberSearchBodySchema,
   memberSearchResponseSchema,
   updateMemberBodySchema,
@@ -147,6 +148,20 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
       const member = await MemberRepository.create(req.body, actorId);
       return reply.status(201).send({ member });
     },
+  );
+
+  app.get(
+    "/members/registration-agents",
+    {
+      preHandler: requirePermission("members.create"),
+      schema: {
+        summary: "List employee registration agents",
+        description: "Returns active employees available for member registration attribution.",
+        tags: ["Member management"],
+        response: { 200: memberRegistrationAgentsResponseSchema },
+      },
+    },
+    async () => ({ data: await MemberRepository.listRegistrationAgents() }),
   );
 
   app.get<{ Querystring: MemberListQuery }>(

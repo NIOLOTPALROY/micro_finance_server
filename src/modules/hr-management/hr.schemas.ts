@@ -40,6 +40,49 @@ export const hrMonthQuerySchema = {
   },
 } as const;
 
+export const createHrTemplateUploadBodySchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["type", "file_name", "content_type", "content_length"],
+  properties: {
+    type: { type: "string", enum: ["offer", "joining"] },
+    file_name: { type: "string", minLength: 5, maxLength: 255, pattern: "\\.[pP][dD][fF]$" },
+    content_type: { type: "string", const: "application/pdf" },
+    content_length: { type: "integer", minimum: 1, maximum: 10485760 },
+  },
+} as const;
+
+export const saveHrTemplateBodySchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["type", "key", "file_name"],
+  properties: {
+    type: { type: "string", enum: ["offer", "joining"] },
+    key: { type: "string", minLength: 1, maxLength: 1024 },
+    file_name: { type: "string", minLength: 5, maxLength: 255, pattern: "\\.[pP][dD][fF]$" },
+  },
+} as const;
+
+export const hrTemplateListResponseSchema = {
+  type: "object",
+  required: ["data"],
+  properties: {
+    data: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["type", "file_name", "updated_at", "configured"],
+        properties: {
+          type: { type: "string", enum: ["offer", "joining"] },
+          file_name: { type: ["string", "null"] },
+          updated_at: { type: ["string", "null"], format: "date-time" },
+          configured: { type: "boolean" },
+        },
+      },
+    },
+  },
+} as const;
+
 export const createOfferLetterBodySchema = {
   type: "object",
   additionalProperties: false,

@@ -6,6 +6,39 @@ const permissions = {
   items: { type: "string", enum: EMPLOYEE_PERMISSIONS },
 } as const;
 
+const employeeBankDetailsProperties = {
+  bank_name: {
+    type: ["string", "null"],
+    maxLength: 150,
+    description: "Bank name. Encrypted at rest.",
+  },
+  bank_branch_name: {
+    type: ["string", "null"],
+    maxLength: 150,
+    description: "Bank branch name. Encrypted at rest.",
+  },
+  bank_account_holder_name: {
+    type: ["string", "null"],
+    maxLength: 200,
+    description: "Account holder name. Encrypted at rest.",
+  },
+  bank_account_number: {
+    type: ["string", "null"],
+    maxLength: 100,
+    description: "Bank account number. Encrypted at rest.",
+  },
+  bank_account_type: {
+    type: ["string", "null"],
+    maxLength: 50,
+    description: "Bank account type. Encrypted at rest.",
+  },
+  bank_ifsc_code: {
+    type: ["string", "null"],
+    maxLength: 20,
+    description: "Bank IFSC code. Encrypted at rest.",
+  },
+} as const;
+
 export const employeeIdParamsSchema = {
   type: "object",
   additionalProperties: false,
@@ -35,9 +68,9 @@ export const createEmployeeBodySchema = {
     email: { type: "string", format: "email", maxLength: 255 },
     password: {
       type: "string",
-      minLength: 12,
-      maxLength: 128,
-      description: "Initial password for the employee account.",
+      minLength: 4,
+      maxLength: 6,
+      description: "Initial password for the employee account (4 to 6 characters).",
     },
     mobile_number: { type: "string", minLength: 1, maxLength: 20, pattern: "\\S" },
     branch_id: { type: "string", format: "uuid" },
@@ -55,6 +88,7 @@ export const createEmployeeBodySchema = {
     reporting_manager: { type: ["string", "null"], maxLength: 255 },
     employment_type: { type: "string", minLength: 1, maxLength: 50, pattern: "\\S" },
     probation_period: { type: ["string", "null"], maxLength: 100 },
+    ...employeeBankDetailsProperties,
     permissions,
   },
 } as const;
@@ -85,6 +119,7 @@ export const updateEmployeeBodySchema = {
     reporting_manager: { type: ["string", "null"], maxLength: 255 },
     employment_type: { type: "string", minLength: 1, maxLength: 50, pattern: "\\S" },
     probation_period: { type: ["string", "null"], maxLength: 100 },
+    ...employeeBankDetailsProperties,
     permissions,
   },
 } as const;
@@ -106,6 +141,8 @@ const employeeSummaryResponseSchema = {
     "status",
     "created_at",
     "updated_at",
+    "offer_letter_available",
+    "joining_letter_available",
   ],
   properties: {
     id: { type: "string", format: "uuid" },
@@ -122,6 +159,8 @@ const employeeSummaryResponseSchema = {
     status: { type: "string", enum: ["active", "inactive"] },
     created_at: { type: "string", format: "date-time" },
     updated_at: { type: "string", format: "date-time" },
+    offer_letter_available: { type: "boolean" },
+    joining_letter_available: { type: "boolean" },
   },
 } as const;
 
@@ -142,6 +181,12 @@ export const employeeResponseSchema = {
     "employment_type",
     "probation_period",
     "permissions",
+    "bank_name",
+    "bank_branch_name",
+    "bank_account_holder_name",
+    "bank_account_number",
+    "bank_account_type",
+    "bank_ifsc_code",
   ],
   properties: {
     ...employeeSummaryResponseSchema.properties,
@@ -157,6 +202,7 @@ export const employeeResponseSchema = {
     reporting_manager: { type: ["string", "null"] },
     employment_type: { type: ["string", "null"] },
     probation_period: { type: ["string", "null"] },
+    ...employeeBankDetailsProperties,
     permissions,
   },
 } as const;

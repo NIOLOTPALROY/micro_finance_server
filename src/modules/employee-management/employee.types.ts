@@ -35,6 +35,12 @@ export interface EmployeeProfileInput {
   reporting_manager?: string | null;
   employment_type: string;
   probation_period?: string | null;
+  bank_name?: string | null;
+  bank_branch_name?: string | null;
+  bank_account_holder_name?: string | null;
+  bank_account_number?: string | null;
+  bank_account_type?: string | null;
+  bank_ifsc_code?: string | null;
 }
 
 export interface CreateEmployeeInput extends EmployeeProfileInput {
@@ -63,6 +69,8 @@ export interface EmployeeSummary {
   department: string | null;
   designation: string | null;
   status: EmployeeStatus;
+  offer_letter_available: boolean;
+  joining_letter_available: boolean;
   created_at: Date;
   updated_at: Date;
 }
@@ -80,5 +88,11 @@ export interface Employee extends EmployeeSummary {
   reporting_manager: string | null;
   employment_type: string | null;
   probation_period: string | null;
+  bank_name: string | null;
+  bank_branch_name: string | null;
+  bank_account_holder_name: string | null;
+  bank_account_number: string | null;
+  bank_account_type: string | null;
+  bank_ifsc_code: string | null;
   permissions: EmployeePermission[];
 }

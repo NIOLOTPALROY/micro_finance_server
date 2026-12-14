@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { authRoutes } from "./auth.routes";
 
 export async function registerAuthModule(app: FastifyInstance): Promise<void> {
-  await app.register(authRoutes);
+    await app.register(authRoutes);
 }
 
 export { authRoutes } from "./auth.routes";

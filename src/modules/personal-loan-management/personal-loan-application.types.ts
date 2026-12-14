@@ -3,8 +3,11 @@ export type PersonalLoanApplicationStatus =
   | "Pending Verification"
   | "Pending Approval"
   | "Approved"
+  | "Pending Disbursement"
+  | "Disbursement Rejected"
   | "Rejected"
-  | "Returned for Correction";
+  | "Returned for Correction"
+  | "Disbursed";
 
 export interface PersonalLoanApplicationDraft {
   loanType: "Personal";
@@ -80,6 +83,15 @@ export interface PersonalLoanApplication
   verificationResult: string;
   currentApprovalLevel: string;
   assignedApprover: string;
+  applicationDecision: "Accepted" | "Rejected" | null;
+  applicationDecisionByName: string | null;
+  applicationDecisionAt: string | null;
+  applicationDecisionNote: string | null;
+  disbursementDecision: "Approved" | "Rejected" | null;
+  disbursementDecisionByName: string | null;
+  disbursementDecisionAt: string | null;
+  disbursementDecisionNote: string | null;
+  disbursementProofStatus: "Pending Upload" | "Uploaded" | null;
   internalNotes: string[];
   activity: PersonalLoanApplicationActivity[];
 }
@@ -87,5 +99,18 @@ export interface PersonalLoanApplication
 export interface PersonalLoanApplicationBody {
   application: PersonalLoanApplicationDraft;
   status: "Draft" | "Pending Verification";
+}
+
+export interface PersonalLoanTransitionBody {
+  decision: "pass" | "return" | "accept" | "reject";
+  note?: string;
+}
+
+export interface PersonalLoanDisbursementRejectionBody {
+  note: string;
+}
+
+export interface PersonalLoanDisbursementBody {
+  disbursementDate?: string;
 }
 
