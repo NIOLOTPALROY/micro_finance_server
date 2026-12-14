@@ -151,6 +151,11 @@ Do not commit `.env` or include credentials in a container image. For
 production, use managed PostgreSQL, provide AWS credentials through an IAM
 role, and configure HTTPS and a strong `SESSION_SECRET`.
 
+The CI workflow verifies and publishes a Docker image to GHCR; it does not
+deploy that image to a production host. After deploying an image, check
+`GET /api/health` and compare its `revision` value with the GitHub Actions run's
+commit SHA to confirm which code is serving requests.
+
 For a step-by-step guide to GitHub Actions CI, Docker image publishing, and
 staged deployment, see [CI/CD Guidelines](./docs/cicd-guidelines.md).
 

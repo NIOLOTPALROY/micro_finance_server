@@ -62,7 +62,7 @@ jobs:
         run: npm run build
 
       - name: Verify Docker image builds
-        run: docker build --tag micro-finance-api:${{ github.sha }} .
+        run: docker build --build-arg APP_COMMIT=${{ github.sha }} --tag micro-finance-api:${{ github.sha }} .
 
   publish:
     name: publish image
@@ -111,3 +111,5 @@ jobs:
           push: true
           tags: ${{ steps.metadata.outputs.tags }}
           labels: ${{ steps.metadata.outputs.labels }}
+          build-args: |
+            APP_COMMIT=${{ github.sha }}
