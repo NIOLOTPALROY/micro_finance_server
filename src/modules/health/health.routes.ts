@@ -14,6 +14,7 @@ export async function healthRoutes(app: FastifyInstance): Promise<void> {
 
         return {
             server: "ok",
+            revision: process.env.APP_COMMIT ?? "unknown",
             timestamp: new Date().toISOString(),
             database: databaseStatus,
         };
