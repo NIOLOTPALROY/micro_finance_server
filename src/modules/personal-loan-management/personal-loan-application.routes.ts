@@ -554,10 +554,11 @@ export async function personalLoanApplicationRoutes(
         {
             preHandler: [authenticate, requirePermission("personal_loans.read")],
             schema: {
-                tags: ["Personal loan applications"],
+                tags: ["Personal loan applications", "Mobile loan agent"],
                 summary: "Get a personal loan application",
                 description:
-                    "Returns one saved application, including nullable first- and second-stage decision audit fields.",
+                    "Returns one saved application, including nullable first- and second-stage decision audit fields. Used by the mobile agent app after selecting an application; send the sessionId cookie from POST /auth/login. Requires personal_loans.read.",
+                security: [{ sessionCookie: [] }],
                 params: applicationParamsSchema,
                 response: {
                     200: applicationItemResponseSchema,

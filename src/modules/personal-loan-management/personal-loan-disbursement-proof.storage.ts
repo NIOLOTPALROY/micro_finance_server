@@ -4,6 +4,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
@@ -212,6 +213,38 @@ function hasExpectedImageSignature(bytes: Uint8Array, contentType: ProofImageTyp
     String.fromCharCode(...bytes.slice(8, 12)) === "WEBP";
 }
 
+function prepareUpload(input: {
+  applicationNumber: string;
+  fileName: string;
+  contentType: string;
+  fileSize: number;
+}) {
+  if (!isImageType(input.contentType)) {
+    throw new PersonalLoanProofStorageError(
+      "Only JPEG, PNG, and WebP proof images are supported",
+      400,
+    );
+  }
+  validateFileName(input.fileName, input.contentType);
+  const config = getStorageConfig();
+  if (
+    !Number.isSafeInteger(input.fileSize) ||
+    input.fileSize <= 0 ||
+    input.fileSize > config.maxBytes
+  ) {
+    throw new PersonalLoanProofStorageError(
+      `fileSize must be between 1 and ${config.maxBytes} bytes`,
+      400,
+    );
+  }
+  const proofId = randomUUID();
+  return {
+    config,
+    proofId,
+    key: getKey(input.applicationNumber, proofId, input.contentType, config, "pending"),
+  };
+}
+
 function isMissingObject(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const value = error as { name?: string; $metadata?: { httpStatusCode?: number } };
@@ -235,51 +268,87 @@ export async function createPersonalLoanProofUpload(input: {
     expiresIn: number;
   };
 }> {
-  if (!isImageType(input.contentType)) {
-    throw new PersonalLoanProofStorageError(
-      "Only JPEG, PNG, and WebP proof images are supported",
-      400,
-    );
-  }
-  validateFileName(input.fileName, input.contentType);
-  const config = getStorageConfig();
-  if (
-    !Number.isSafeInteger(input.fileSize) ||
-    input.fileSize <= 0 ||
-    input.fileSize > config.maxBytes
-  ) {
-    throw new PersonalLoanProofStorageError(
-      `fileSize must be between 1 and ${config.maxBytes} bytes`,
-      400,
-    );
-  }
-  const proofId = randomUUID();
-  const key = getKey(input.applicationNumber, proofId, input.contentType, config, "pending");
-  const post = await createPresignedPost(config.client, {
-    Bucket: config.bucket,
-    Key: key,
-    Expires: config.uploadExpiresIn,
+  const prepared = prepareUpload(input);
+  const post = await createPresignedPost(prepared.config.client, {
+    Bucket: prepared.config.bucket,
+    Key: prepared.key,
+    Expires: prepared.config.uploadExpiresIn,
     Fields: {
       "Content-Type": input.contentType,
       "x-amz-server-side-encryption": "AES256",
     },
     Conditions: [
-      ["content-length-range", 1, config.maxBytes],
+      ["content-length-range", 1, prepared.config.maxBytes],
       ["eq", "$Content-Type", input.contentType],
       ["eq", "$x-amz-server-side-encryption", "AES256"],
     ],
   });
   return {
-    proofId,
-    key,
+    proofId: prepared.proofId,
+    key: prepared.key,
     upload: {
       method: "POST",
       fileField: "file",
       url: post.url,
       fields: post.fields,
-      expiresIn: config.uploadExpiresIn,
+      expiresIn: prepared.config.uploadExpiresIn,
     },
   };
+}
+
+export function preparePersonalLoanProofUpload(input: {
+  applicationNumber: string;
+  fileName: string;
+  contentType: string;
+  fileSize: number;
+}): { proofId: string; key: string } {
+  const { proofId, key } = prepareUpload(input);
+  return { proofId, key };
+}
+
+export async function storePersonalLoanProofUpload(input: {
+  applicationNumber: string;
+  key: string;
+  contentType: string;
+  bytes: Uint8Array;
+}): Promise<void> {
+  const config = getStorageConfig();
+  if (
+    !keyIsValid(input.key, input.applicationNumber, config, "pending") ||
+    !isImageType(input.contentType)
+  ) {
+    throw new PersonalLoanProofStorageError("Invalid personal loan proof object", 400);
+  }
+  if (!input.bytes.byteLength || input.bytes.byteLength > config.maxBytes) {
+    throw new PersonalLoanProofStorageError(
+      `fileSize must be between 1 and ${config.maxBytes} bytes`,
+      400,
+    );
+  }
+  if (!hasExpectedImageSignature(input.bytes, input.contentType)) {
+    throw new PersonalLoanProofStorageError(
+      "The uploaded file content is not a valid image of the declared type",
+      400,
+    );
+  }
+  try {
+    await config.client.send(
+      new PutObjectCommand({
+        Bucket: config.bucket,
+        Key: input.key,
+        Body: Buffer.from(input.bytes),
+        ContentLength: input.bytes.byteLength,
+        ContentType: input.contentType,
+        ServerSideEncryption: "AES256",
+      }),
+    );
+  } catch (error) {
+    throw new PersonalLoanProofStorageError(
+      "The uploaded proof image could not be stored in S3",
+      503,
+      { cause: error },
+    );
+  }
 }
 
 export async function finalizePersonalLoanProofUpload(input: {

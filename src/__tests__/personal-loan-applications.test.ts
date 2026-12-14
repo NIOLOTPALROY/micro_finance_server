@@ -128,6 +128,7 @@ describe("Personal loan application API", () => {
     const mobileList = paths?.["/api/mobile/loan-applications"]?.get;
     const proofUpload = paths?.["/api/mobile/loan-applications/{id}/disbursement-proof/upload"]?.post;
     const proofComplete = paths?.["/api/mobile/loan-applications/{id}/disbursement-proof/complete"]?.post;
+    const proofUploadImage = paths?.["/api/mobile/loan-applications/{id}/disbursement-proof/upload-image"]?.post;
     const proofDownload = paths?.["/api/personal-loan-applications/{id}/disbursement-proof"]?.get;
     const overdue = paths?.["/api/personal-loan-accounts/overdue"]?.get;
     const account = paths?.["/api/personal-loan-accounts/{id}"]?.get;
@@ -157,9 +158,20 @@ describe("Personal loan application API", () => {
     expect(JSON.stringify(list?.responses)).toContain("disbursementDecisionNote");
     expect(accounts?.summary).toBe("List personal loan accounts");
     expect(mobileList?.summary).toContain("authenticated employee");
+    expect(mobileList?.tags).toContain("Mobile loan agent");
+    expect(mobileList?.security).toContainEqual({ sessionCookie: [] });
     expect(proofUpload?.summary).toContain("private S3 upload");
+    expect(proofUpload?.security).toContainEqual({ sessionCookie: [] });
     expect(proofComplete?.summary).toContain("complete the S3");
+    expect(proofComplete?.security).toContainEqual({ sessionCookie: [] });
+    expect(proofUploadImage?.summary).toContain("through the API");
+    expect(proofUploadImage?.description).toContain("multipart/form-data");
+    expect(proofUploadImage?.security).toContainEqual({ sessionCookie: [] });
+    expect(JSON.stringify(proofUploadImage)).toContain('"multipart/form-data"');
+    expect(JSON.stringify(proofUploadImage)).toContain('"format":"binary"');
     expect(proofDownload?.summary).toContain("current disbursement proof");
+    expect(getApplication?.tags).toContain("Mobile loan agent");
+    expect(getApplication?.security).toContainEqual({ sessionCookie: [] });
     expect(overdue?.summary).toBe("List overdue personal loan accounts");
     expect(account?.summary).toBe("Get a personal loan account");
     expect(repayment?.summary).toBe("Record a personal loan repayment");
@@ -204,6 +216,17 @@ describe("Personal loan application API", () => {
       PersonalLoanDisbursementProofRepository,
       "createUpload",
     ).mockResolvedValue(proof);
+    const prepareProxyUpload = vi.spyOn(
+      personalLoanProofStorage,
+      "preparePersonalLoanProofUpload",
+    ).mockReturnValue({
+      proofId: proof.id,
+      key: "loans/personal/disbursement-proofs/pending/PL-2025-000001/proof.jpg",
+    });
+    const storeProxyUpload = vi.spyOn(
+      personalLoanProofStorage,
+      "storePersonalLoanProofUpload",
+    ).mockResolvedValue();
     const completeUpload = vi.spyOn(
       PersonalLoanDisbursementProofRepository,
       "completeUpload",
@@ -233,6 +256,25 @@ describe("Personal loan application API", () => {
         proofId: proof.id,
       }));
 
+      const imageBytes = Buffer.from([0xff, 0xd8, 0xff]);
+      const proxyUpload = await client
+        .post("/api/mobile/loan-applications/PL-2025-000001/disbursement-proof/upload-image")
+        .attach("file", imageBytes, { filename: proof.fileName, contentType: proof.contentType });
+      expect(proxyUpload.status).toBe(200);
+      expect(proxyUpload.body.proof.status).toBe("Uploaded");
+      expect(prepareProxyUpload).toHaveBeenCalledWith({
+        applicationNumber: "PL-2025-000001",
+        fileName: proof.fileName,
+        contentType: proof.contentType,
+        fileSize: imageBytes.byteLength,
+      });
+      expect(storeProxyUpload).toHaveBeenCalledWith(expect.objectContaining({
+        applicationNumber: "PL-2025-000001",
+        key: "loans/personal/disbursement-proofs/pending/PL-2025-000001/proof.jpg",
+        contentType: proof.contentType,
+        bytes: imageBytes,
+      }));
+
       const complete = await client
         .post("/api/mobile/loan-applications/PL-2025-000001/disbursement-proof/complete")
         .send({ proofId: proof.id });
@@ -244,7 +286,66 @@ describe("Personal loan application API", () => {
       listApplications.mockRestore();
       createUploadUrl.mockRestore();
       saveUpload.mockRestore();
+      prepareProxyUpload.mockRestore();
+      storeProxyUpload.mockRestore();
       completeUpload.mockRestore();
+    }
+  });
+
+  it("binds the uploading employee in the proof completion update", async () => {
+    const actorId = "00000000-0000-4000-8000-000000000011";
+    const proofId = "00000000-0000-4000-8000-000000000022";
+    const verifiedKey = "loans/personal/disbursement-proofs/verified/PL-2025-000001/proof.jpg";
+    const pendingProof = {
+      id: proofId,
+      application_id: "00000000-0000-4000-8000-000000000033",
+      application_number: "PL-2025-000001",
+      application_status: "Pending Disbursement",
+      uploaded_by: actorId,
+      uploaded_by_name: "Agent",
+      file_name: "proof.jpg",
+      s3_key: "loans/personal/disbursement-proofs/pending/PL-2025-000001/proof.jpg",
+      content_type: "image/jpeg",
+      file_size: 3,
+      status: "Pending Upload" as const,
+      uploaded_at: null,
+    };
+    const uploadedProof = {
+      ...pendingProof,
+      s3_key: verifiedKey,
+      status: "Uploaded" as const,
+      uploaded_at: new Date("2025-01-15T12:00:00.000Z"),
+    };
+    const client = {
+      query: vi.fn()
+        .mockResolvedValueOnce({ rows: [], rowCount: null })
+        .mockResolvedValueOnce({ rows: [pendingProof], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [uploadedProof], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [], rowCount: null }),
+      release: vi.fn(),
+    };
+    const connect = vi.spyOn(pool, "connect").mockResolvedValue(client as never);
+    const finalize = vi.spyOn(
+      personalLoanProofStorage,
+      "finalizePersonalLoanProofUpload",
+    ).mockResolvedValue(verifiedKey);
+
+    try {
+      const result = await PersonalLoanDisbursementProofRepository.completeUpload({
+        applicationNumber: "PL-2025-000001",
+        proofId,
+        actorId,
+      });
+      expect(result.status).toBe("Uploaded");
+      const proofUpdate = client.query.mock.calls.find(([sql]) =>
+        typeof sql === "string" && sql.includes("UPDATE personal_loan_disbursement_proofs")
+      );
+      expect(proofUpdate?.[0]).toContain("uploaded_by = $2");
+      expect(proofUpdate?.[1]).toEqual([proofId, actorId, verifiedKey, expect.any(Date)]);
+    } finally {
+      connect.mockRestore();
+      finalize.mockRestore();
     }
   });
 

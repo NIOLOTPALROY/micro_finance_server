@@ -53,7 +53,7 @@ const employeeInput = {
   first_name: "Test",
   last_name: "Employee",
   email: employee.email,
-  password: "A-long-initial-password",
+  password: "a1B2c3",
   mobile_number: "9000000000",
   branch_id: employee.branch_id,
   joining_date: "2026-01-01",
@@ -193,6 +193,34 @@ describe("Employee management", () => {
         }),
         "00000000-0000-4000-8000-000000000001",
       );
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it("accepts 4-6 character initial passwords and rejects shorter or longer values", async () => {
+    const create = vi
+      .spyOn(EmployeeRepository, "create")
+      .mockResolvedValue(employee);
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const cookie = sessionCookie(session);
+      const valid = await request(app.server)
+        .post("/api/employees")
+        .set("Cookie", cookie)
+        .send({ ...employeeInput, password: "a1B2" });
+      expect(valid.status).toBe(201);
+
+      for (const password of ["a1B", "a1B2c3d"]) {
+        const invalid = await request(app.server)
+          .post("/api/employees")
+          .set("Cookie", cookie)
+          .send({ ...employeeInput, password });
+        expect(invalid.status).toBe(400);
+      }
+      expect(create).toHaveBeenCalledTimes(1);
     } finally {
       create.mockRestore();
     }

@@ -273,22 +273,18 @@ The employee mobile workflow uses the existing cookie-based employee login:
 2. `GET /api/mobile/loan-applications?page=1&limit=20` to browse applications.
    The endpoint supports `search` and `status` filters and returns pagination
    metadata. Use `GET /api/personal-loan-applications/{id}` for full details.
-3. `POST /api/mobile/loan-applications/{id}/disbursement-proof/upload` with
-   `{ "fileName": "member-proof.jpg", "contentType": "image/jpeg",
-   "fileSize": 245678 }`. Post every returned `upload.fields` entry and the
-   image as `upload.fileField` to `upload.url` using multipart FormData.
-4. `POST /api/mobile/loan-applications/{id}/disbursement-proof/complete` with
-   `{ "proofId": "<proof.id>" }` to verify and register the uploaded image.
-5. Loan reviewers use
+3. `POST /api/mobile/loan-applications/{id}/disbursement-proof/upload-image`
+   using `multipart/form-data` with one image part named `file`. The API
+   validates, stores, verifies, and registers the image in private S3 storage.
+4. Loan reviewers use
    `GET /api/personal-loan-applications/{id}/disbursement-proof` to view the
    current proof through a short-lived private S3 URL before approving.
 
 Proof images are limited to JPEG, PNG, or WebP up to 10 MiB. They are uploaded
-directly to the private S3 bucket using short-lived POST forms, checked for
-size, encryption, and image signature, then copied to a separate verified key.
-Configure the bucket CORS policy to allow the mobile app's origin to POST to
-S3, and an S3 lifecycle rule to expire uncompleted objects under the `pending/`
-proof prefix.
+through the authenticated API to the private S3 bucket, checked for size,
+encryption, and image signature, then copied to a separate verified key. The
+mobile client does not need S3 CORS access. Configure an S3 lifecycle rule to
+expire uncompleted objects under the `pending/` proof prefix.
 
 ## Database
 

@@ -6,6 +6,9 @@ import {
   closePersonalLoanProofStorage,
   createPersonalLoanProofDownload,
   createPersonalLoanProofUpload,
+  preparePersonalLoanProofUpload,
+  storePersonalLoanProofUpload,
+  PersonalLoanProofStorageError,
 } from "./personal-loan-disbursement-proof.storage";
 import type {
   PersonalLoanAgentApplicationQuery,
@@ -166,7 +169,8 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
         tags: ["Mobile loan agent"],
         summary: "List loan applications for an authenticated employee mobile client",
         description:
-          "Returns paginated application summaries across all statuses, including the current disbursement-proof upload status. Use GET /personal-loan-applications/{id} for full details. Authenticate with the existing employee login and retain its session cookie between requests.",
+          "Returns paginated application summaries across all statuses, including the current disbursement-proof upload status. Authenticate with POST /auth/login and retain the sessionId cookie. Requires an active employee with personal_loans.read. Use GET /personal-loan-applications/{id} for full details.",
+        security: [{ sessionCookie: [] }],
         querystring: listQuerySchema,
         response: {
           200: agentApplicationListResponseSchema,
@@ -201,7 +205,8 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
         tags: ["Mobile loan agent"],
         summary: "Create a private S3 upload for loan disbursement proof",
         description:
-          "Returns a short-lived S3 POST form. Upload the image using the returned URL and fields, then call the complete endpoint with proofId. Only active employees can upload JPEG, PNG, or WebP images for applications in Pending Disbursement.",
+          "Returns a short-lived S3 POST form. Upload the image directly to S3 using the returned URL and fields, then call the complete endpoint with proofId. Only active employees with personal_loans.update can upload JPEG, PNG, or WebP images up to 10 MiB for applications in Pending Disbursement. Send the sessionId cookie from POST /auth/login.",
+        security: [{ sessionCookie: [] }],
         params: paramsSchema,
         body: proofUploadBodySchema,
         response: {
@@ -267,7 +272,8 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
         tags: ["Mobile loan agent"],
         summary: "Verify and complete the S3 proof image upload",
         description:
-          "Checks the exact S3 object for file size, server-side encryption, and image signature; the final proof object is copied to an immutable private key and tracked against the application.",
+          "Call this after uploading the file to the S3 URL returned by the upload endpoint. Checks the exact object for file size, server-side encryption, and image signature; the final proof object is copied to an immutable private key and tracked against the application. Requires an active employee with personal_loans.update and the sessionId cookie.",
+        security: [{ sessionCookie: [] }],
         params: paramsSchema,
         body: proofCompleteBodySchema,
         response: {
@@ -288,6 +294,77 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
         actorId: request.session.userId!,
       }),
     }),
+  );
+
+  typedApp.post<{ Params: { id: string } }>(
+    "/mobile/loan-applications/:id/disbursement-proof/upload-image",
+    {
+      bodyLimit: 11 * 1024 * 1024,
+      preHandler: [
+        authenticate,
+        requireRole("employee"),
+        requirePermission("personal_loans.update"),
+      ],
+      schema: {
+        tags: ["Mobile loan agent"],
+        summary: "Upload loan disbursement proof through the API",
+        description:
+          "Send one multipart/form-data file field named file. The API validates the image and stores it in the private S3 bucket, then verifies and records the completed proof. This avoids direct device-to-S3 networking. Only JPEG, PNG, or WebP images up to 10 MiB are accepted. Requires an active employee with personal_loans.update and the sessionId cookie.",
+        security: [{ sessionCookie: [] }],
+        params: paramsSchema,
+        response: {
+          200: {
+            type: "object",
+            required: ["proof"],
+            properties: { proof: proofSchema },
+          },
+          400: errorResponseSchema,
+          401: errorResponseSchema,
+          403: errorResponseSchema,
+          404: errorResponseSchema,
+          409: errorResponseSchema,
+          413: errorResponseSchema,
+          503: errorResponseSchema,
+        },
+      },
+    },
+    async (request) => {
+      const file = await request.file();
+      if (!file || file.fieldname !== "file") {
+        throw new PersonalLoanProofStorageError(
+          "Attach one JPEG, PNG, or WebP image using the 'file' field",
+          400,
+        );
+      }
+      const bytes = await file.toBuffer();
+      const upload = preparePersonalLoanProofUpload({
+        applicationNumber: request.params.id,
+        fileName: file.filename,
+        contentType: file.mimetype,
+        fileSize: bytes.byteLength,
+      });
+      await PersonalLoanDisbursementProofRepository.createUpload({
+        applicationNumber: request.params.id,
+        proofId: upload.proofId,
+        fileName: file.filename,
+        key: upload.key,
+        contentType: file.mimetype,
+        fileSize: bytes.byteLength,
+        actorId: request.session.userId!,
+      });
+      await storePersonalLoanProofUpload({
+        applicationNumber: request.params.id,
+        key: upload.key,
+        contentType: file.mimetype,
+        bytes,
+      });
+      const proof = await PersonalLoanDisbursementProofRepository.completeUpload({
+        applicationNumber: request.params.id,
+        proofId: upload.proofId,
+        actorId: request.session.userId!,
+      });
+      return { proof };
+    },
   );
 
   typedApp.get<{ Params: { id: string } }>(

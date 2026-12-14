@@ -1,5 +1,6 @@
 import "dotenv/config";
 import fastify from "fastify";
+import fastifyMultipart from "@fastify/multipart";
 import fastifySession from "@fastify/session";
 import fastifyCookie from "@fastify/cookie";
 import fastifyCors from "@fastify/cors";
@@ -37,6 +38,15 @@ export async function buildApp() {
         origin: true, // Allow all origins in development; specify frontend URL in production
         credentials: true, // Crucial for session cookies to be sent cross-origin
         methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    });
+
+    await app.register(fastifyMultipart, {
+        limits: {
+            fileSize: 10 * 1024 * 1024,
+            files: 1,
+            fields: 0,
+            parts: 1,
+        },
     });
 
     // Register cookie plugin (required for session)

@@ -68,9 +68,9 @@ export const createEmployeeBodySchema = {
     email: { type: "string", format: "email", maxLength: 255 },
     password: {
       type: "string",
-      minLength: 12,
-      maxLength: 128,
-      description: "Initial password for the employee account.",
+      minLength: 4,
+      maxLength: 6,
+      description: "Initial password for the employee account (4 to 6 characters).",
     },
     mobile_number: { type: "string", minLength: 1, maxLength: 20, pattern: "\\S" },
     branch_id: { type: "string", format: "uuid" },

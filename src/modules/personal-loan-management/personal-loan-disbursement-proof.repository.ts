@@ -289,7 +289,8 @@ export class PersonalLoanDisbursementProofRepository {
       const updated = await client.query<ProofRow>(
         `UPDATE personal_loan_disbursement_proofs
          SET s3_key = $3, status = 'Uploaded', uploaded_at = $4
-         WHERE id = $1 AND is_current AND status = 'Pending Upload'
+         WHERE id = $1 AND uploaded_by = $2
+           AND is_current AND status = 'Pending Upload'
          RETURNING id, application_id, uploaded_by, uploaded_by_name,
                    file_name, s3_key, content_type, file_size, status, uploaded_at`,
         [proof.id, input.actorId, verifiedKey, uploadedAt],
