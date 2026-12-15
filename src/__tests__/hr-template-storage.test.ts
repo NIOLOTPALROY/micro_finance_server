@@ -6,6 +6,7 @@ import {
   HrTemplateStorageError,
   validateTemplateFields,
 } from "../modules/hr-management/hr-template-storage";
+import type { HrTemplatePlacement } from "../modules/hr-management/hr.types";
 
 const employee: Employee = {
   id: "00000000-0000-4000-8000-000000000003",
@@ -111,6 +112,81 @@ describe("HR PDF template fields", () => {
 
     expect(form.getTextField("basic_salary").getText() ?? "").toBe("");
     expect(form.getTextField("monthly_salary").getText() ?? "").toBe("");
+  });
+
+  it("places employee data and fixed text on a plain PDF without AcroForm fields", async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([612, 792]);
+    const layout: HrTemplatePlacement[] = [
+      {
+        id: "employee-name",
+        kind: "employee_field",
+        field: "employee_name",
+        page: 0,
+        x: 0.1,
+        y: 0.1,
+        width: 0.5,
+        height: 0.05,
+        font_size: 14,
+        color: "#202a38",
+        bold: true,
+      },
+      {
+        id: "fixed-label",
+        kind: "static_text",
+        text: "Welcome aboard",
+        page: 0,
+        x: 0.1,
+        y: 0.2,
+        width: 0.5,
+        height: 0.05,
+        font_size: 12,
+        color: "#202a38",
+        bold: false,
+      },
+      {
+        id: "signature-box",
+        kind: "blank",
+        page: 0,
+        x: 0.1,
+        y: 0.3,
+        width: 0.4,
+        height: 0.06,
+        font_size: 12,
+        color: "#202a38",
+        bold: false,
+      },
+    ];
+
+    const output = await fillHrTemplate("offer", await pdf.save(), employee, layout);
+    const generated = await PDFDocument.load(output);
+
+    expect(generated.getPageCount()).toBe(1);
+    expect(generated.getForm().getFields()).toHaveLength(0);
+    expect(output.byteLength).toBeGreaterThan(0);
+  });
+
+  it("rejects field placements outside the uploaded PDF pages", async () => {
+    const pdf = await PDFDocument.create();
+    pdf.addPage([612, 792]);
+    const layout: HrTemplatePlacement[] = [{
+      id: "outside-page",
+      kind: "static_text",
+      text: "Invalid",
+      page: 1,
+      x: 0.1,
+      y: 0.1,
+      width: 0.5,
+      height: 0.05,
+      font_size: 12,
+      color: "#202a38",
+      bold: false,
+    }];
+
+    await expect(fillHrTemplate("offer", await pdf.save(), employee, layout)).rejects.toMatchObject({
+      name: "HrTemplateStorageError",
+      statusCode: 400,
+    });
   });
 
   it("rejects templates missing required AcroForm fields", () => {

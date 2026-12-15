@@ -167,7 +167,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
       preHandler: requireRole("admin"),
       schema: {
         summary: "Configure an uploaded HR template",
-        description: "Verifies the uploaded private PDF, validates required AcroForm fields, and regenerates employee offer and joining documents when both templates are configured. Supported fields: employee_name, first_name, last_name, employee_id, email, mobile_number, joining_date, department, designation, branch_name, reporting_manager, employment_type, probation_period, bank_name, bank_branch_name, bank_account_holder_name, bank_account_number, bank_account_type, bank_ifsc_code, issue_date, basic_salary, monthly_salary. Salary fields use the latest salary record; monthly_salary is basic salary plus allowances, or blank when no salary is configured.",
+        description: "Verifies the uploaded private PDF, saves configured field placements, and regenerates employee offer and joining documents when both templates are configured. Uploaded PDFs do not need pre-existing AcroForm fields. Supported employee data fields include employee_name, first_name, last_name, employee_id, email, mobile_number, joining_date, department, designation, branch_name, reporting_manager, employment_type, probation_period, bank_name, bank_branch_name, bank_account_holder_name, bank_account_number, bank_account_type, bank_ifsc_code, issue_date, basic_salary, and monthly_salary.",
         tags: ["HR templates"],
         body: saveHrTemplateBodySchema,
         response: {
@@ -197,6 +197,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
           req.body.type,
           req.body.key,
           req.body.file_name,
+          req.body.field_layout,
         );
         return reply.send({ template });
       } catch (error) {

@@ -27,6 +27,22 @@ export interface SaveHrTemplateInput {
   type: HrDocumentType;
   key: string;
   file_name: string;
+  field_layout?: HrTemplatePlacement[];
+}
+
+export interface HrTemplatePlacement {
+  id: string;
+  kind: "employee_field" | "static_text" | "blank";
+  field?: string;
+  text?: string;
+  page: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  font_size: number;
+  color: string;
+  bold: boolean;
 }
 
 export interface SalaryComponent {

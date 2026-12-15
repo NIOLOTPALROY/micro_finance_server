@@ -1,3 +1,4 @@
+import { performance } from "node:perf_hooks";
 import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../../shared/database/pool";
 import {
@@ -56,6 +57,24 @@ interface MemberDatabaseRow extends QueryResultRow {
 interface SectionMetadata {
   values: Record<string, unknown>;
   now: string[];
+}
+
+type RegistrationTimingCallback = (
+  stage: string,
+  durationMs: number,
+) => void;
+
+async function timeRegistrationStage<T>(
+  stage: string,
+  callback: RegistrationTimingCallback | undefined,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    return await operation();
+  } finally {
+    callback?.(stage, Math.round(performance.now() - startedAt));
+  }
 }
 
 const memberColumns: ReadonlyArray<
@@ -657,6 +676,67 @@ async function upsertSection(
   );
 }
 
+async function insertMemberWithSections(
+  client: PoolClient,
+  userColumns: string[],
+  userValues: unknown[],
+  input: CreateMemberInput,
+  actorId: string,
+): Promise<string> {
+  const values = [...userValues];
+  const userPlaceholders = values.map((_, index) => `$${index + 1}`);
+  const ctes = [
+    `new_member AS (
+      INSERT INTO users (${userColumns.join(", ")})
+      VALUES (${userPlaceholders.join(", ")})
+      RETURNING id
+    )`,
+  ];
+
+  for (const section of Object.keys(sections) as MemberSection[]) {
+    const definition = sections[section];
+    const fields = definition.columns.filter(([key]) => isProvided(input, key));
+    const metadata = sectionMetadata(section, input, actorId, true);
+    const columns = ["user_id"];
+    const expressions = ["id"];
+
+    for (const [key, column] of fields) {
+      values.push(normalizeValue(key, inputValue(input, key)));
+      columns.push(column);
+      expressions.push(`$${values.length}`);
+    }
+
+    for (const [column, value] of Object.entries(metadata.values)) {
+      columns.push(column);
+      values.push(value);
+      expressions.push(`$${values.length}`);
+    }
+    for (const column of metadata.now) {
+      columns.push(column);
+      expressions.push("NOW()");
+    }
+
+    ctes.push(
+      `insert_${section} AS (
+        INSERT INTO ${definition.table} (${columns.join(", ")})
+        SELECT ${expressions.join(", ")} FROM new_member
+        RETURNING user_id
+      )`,
+    );
+  }
+
+  const result = await client.query<{ id: string }>(
+    `WITH ${ctes.join(",\n")}
+     SELECT id FROM new_member`,
+    values,
+  );
+  const userId = result.rows[0]?.id;
+  if (!userId) {
+    throw new Error("Member user insert did not return an ID");
+  }
+  return userId;
+}
+
 async function getDefaultBranchId(
   client: PoolClient,
   branchId?: string,
@@ -711,13 +791,30 @@ export class MemberRepository {
   static async create(
     input: CreateMemberInput,
     actorId: string,
+    onTiming?: RegistrationTimingCallback,
   ): Promise<Member> {
-    const client = await pool.connect();
+    const client = await timeRegistrationStage(
+      "databaseConnection",
+      onTiming,
+      () => pool.connect(),
+    );
     try {
-      await client.query("BEGIN");
-      const branchId = await getDefaultBranchId(client, input.branch_id);
+      await timeRegistrationStage(
+        "transactionBegin",
+        onTiming,
+        () => client.query("BEGIN"),
+      );
+      const branchId = await timeRegistrationStage(
+        "branchLookup",
+        onTiming,
+        () => getDefaultBranchId(client, input.branch_id),
+      );
       const requestedAgentId = input.registered_by_employee_id ?? actorId;
-      const requestedAgent = await findActiveRegistrationAgent(client, requestedAgentId);
+      const requestedAgent = await timeRegistrationStage(
+        "registrationAgentLookup",
+        onTiming,
+        () => findActiveRegistrationAgent(client, requestedAgentId),
+      );
       if (input.registered_by_employee_id && !requestedAgent) {
         throw invalidRegistrationAgentError();
       }
@@ -744,40 +841,41 @@ export class MemberRepository {
         actorId,
         actorId,
       ];
-      const placeholders = values.map((_, index) => `$${index + 1}`);
-      const insert = await client.query<{ id: string }>(
-        `INSERT INTO users (${names.join(", ")})
-         VALUES (${placeholders.join(", ")})
-         RETURNING id`,
-        values,
-      );
-      const userId = insert.rows[0]?.id;
-      if (!userId) {
-        throw new Error("Member user insert did not return an ID");
-      }
-
-      for (const section of Object.keys(sections) as MemberSection[]) {
-        await upsertSection(
+      const userId = await timeRegistrationStage(
+        "memberAndSectionsInsert",
+        onTiming,
+        () => insertMemberWithSections(
           client,
-          section,
-          userId,
+          names,
+          values,
           input,
           actorId,
-          true,
-        );
-      }
-
-      await saveSensitiveData(
-        client,
-        userId,
-        providedSensitiveUpdates(input),
+        ),
       );
-      const member = await selectMember(client, userId);
+
+      await timeRegistrationStage(
+        "sensitiveData",
+        onTiming,
+        () => saveSensitiveData(
+          client,
+          userId,
+          providedSensitiveUpdates(input),
+        ),
+      );
+      const member = await timeRegistrationStage(
+        "finalMemberRead",
+        onTiming,
+        () => selectMember(client, userId),
+      );
       if (!member) {
         throw new Error("Created member could not be loaded");
       }
 
-      await client.query("COMMIT");
+      await timeRegistrationStage(
+        "commit",
+        onTiming,
+        () => client.query("COMMIT"),
+      );
       return member;
     } catch (error) {
       return rollbackAndRethrow(client, error);

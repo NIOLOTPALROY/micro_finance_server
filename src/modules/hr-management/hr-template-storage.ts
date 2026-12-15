@@ -8,7 +8,7 @@ import {
 } from "@aws-sdk/client-s3";
 import { createPresignedPost } from "@aws-sdk/s3-presigned-post";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import { PDFDocument, StandardFonts } from "pdf-lib";
+import { PDFDocument, rgb, StandardFonts } from "pdf-lib";
 import type { PoolClient } from "pg";
 import { pool } from "../../shared/database/pool";
 import {
@@ -17,6 +17,7 @@ import {
   type EncryptedEmployeeBankDetails,
 } from "../employee-management/employee-bank-data";
 import type { Employee } from "../employee-management/employee.types";
+import type { HrTemplatePlacement } from "./hr.types";
 
 export type HrDocumentType = "offer" | "joining";
 
@@ -351,7 +352,6 @@ async function loadTemplate(
   }
   try {
     const pdf = await PDFDocument.load(bytes);
-    validateTemplateFields(type, pdf.getForm().getFields().map((field) => field.getName()));
     return { pdf, bytes };
   } catch (error) {
     if (error instanceof HrTemplateStorageError) throw error;
@@ -370,6 +370,62 @@ export function validateTemplateFields(type: HrDocumentType, fieldNames: readonl
       `The ${type} template is missing required AcroForm fields: ${missing.join(", ")}`,
       400,
     );
+  }
+}
+
+function validateTemplateLayout(
+  type: HrDocumentType,
+  pageCount: number,
+  placements: readonly HrTemplatePlacement[],
+): void {
+  if (!placements.length || placements.length > 200) {
+    throw new HrTemplateStorageError(
+      "Add at least one field to the PDF before saving the template",
+      400,
+    );
+  }
+  for (const placement of placements) {
+    if (
+      !Number.isInteger(placement.page) ||
+      placement.page < 0 ||
+      placement.page >= pageCount ||
+      !Number.isFinite(placement.x) ||
+      !Number.isFinite(placement.y) ||
+      !Number.isFinite(placement.width) ||
+      !Number.isFinite(placement.height) ||
+      placement.x < 0 ||
+      placement.y < 0 ||
+      placement.width <= 0 ||
+      placement.height <= 0 ||
+      placement.x + placement.width > 1 ||
+      placement.y + placement.height > 1 ||
+      placement.font_size < 6 ||
+      placement.font_size > 72 ||
+      !/^#[0-9A-Fa-f]{6}$/.test(placement.color)
+    ) {
+      throw new HrTemplateStorageError(
+        `The ${type} template contains a field with invalid placement or formatting`,
+        400,
+      );
+    }
+    if (
+      placement.kind === "employee_field" &&
+      (!placement.field || !supportedFormFields.includes(placement.field))
+    ) {
+      throw new HrTemplateStorageError(
+        `The ${type} template contains an unsupported employee field`,
+        400,
+      );
+    }
+    if (
+      placement.kind === "static_text" &&
+      (!placement.text?.trim() || placement.text.length > 500)
+    ) {
+      throw new HrTemplateStorageError(
+        `The ${type} template contains invalid fixed text`,
+        400,
+      );
+    }
   }
 }
 
@@ -412,6 +468,7 @@ export async function fillHrTemplate(
     basic_salary?: string | number | null;
     monthly_salary?: string | number | null;
   },
+  layout: readonly HrTemplatePlacement[] = [],
 ): Promise<Uint8Array> {
   let pdf: PDFDocument;
   try {
@@ -422,6 +479,51 @@ export async function fillHrTemplate(
       400,
     );
   }
+  if (layout.length) {
+    validateTemplateLayout(type, pdf.getPageCount(), layout);
+    const regularFont = await pdf.embedFont(StandardFonts.Helvetica);
+    const boldFont = await pdf.embedFont(StandardFonts.HelveticaBold);
+    const values = formData(employee);
+    for (const placement of layout) {
+      const page = pdf.getPage(placement.page);
+      const pageWidth = page.getWidth();
+      const pageHeight = page.getHeight();
+      const x = placement.x * pageWidth;
+      const top = pageHeight * placement.y;
+      const color = rgb(
+        Number.parseInt(placement.color.slice(1, 3), 16) / 255,
+        Number.parseInt(placement.color.slice(3, 5), 16) / 255,
+        Number.parseInt(placement.color.slice(5, 7), 16) / 255,
+      );
+      if (placement.kind === "blank") {
+        page.drawRectangle({
+          x,
+          y: pageHeight * (1 - placement.y - placement.height),
+          width: placement.width * pageWidth,
+          height: placement.height * pageHeight,
+          borderColor: color,
+          borderWidth: 0.8,
+        });
+        continue;
+      }
+
+      const text = placement.kind === "employee_field"
+        ? values[placement.field as keyof TemplateFormData]
+        : placement.text ?? "";
+      if (!text) continue;
+      page.drawText(text, {
+        x,
+        y: pageHeight - top - placement.font_size,
+        maxWidth: placement.width * pageWidth,
+        lineHeight: placement.font_size * 1.15,
+        size: placement.font_size,
+        font: placement.bold ? boldFont : regularFont,
+        color,
+      });
+    }
+    return pdf.save();
+  }
+
   const form = pdf.getForm();
   const fieldNames = form.getFields().map((field) => field.getName());
   validateTemplateFields(type, fieldNames);
@@ -492,6 +594,7 @@ interface TemplateRow {
   file_name: string;
   s3_key: string;
   updated_at: Date;
+  field_layout: HrTemplatePlacement[];
 }
 
 async function loadConfiguredTemplates(
@@ -499,7 +602,7 @@ async function loadConfiguredTemplates(
   overrides?: ReadonlyMap<HrDocumentType, TemplateRow>,
 ): Promise<Map<HrDocumentType, TemplateRow>> {
   const result = await client.query<TemplateRow>(
-    "SELECT type, file_name, s3_key, updated_at FROM hr_document_templates",
+    "SELECT type, file_name, s3_key, updated_at, field_layout FROM hr_document_templates",
   );
   const templates = new Map(result.rows.map((row) => [row.type, row]));
   for (const [type, template] of overrides ?? []) templates.set(type, template);
@@ -534,8 +637,18 @@ async function generateForEmployee(
   };
   const { pdf: offerPdf } = await loadTemplate("offer", offer.s3_key);
   const { pdf: joiningPdf } = await loadTemplate("joining", joining.s3_key);
-  const offerBytes = await fillHrTemplate("offer", await offerPdf.save(), employeeWithSalary);
-  const joiningBytes = await fillHrTemplate("joining", await joiningPdf.save(), employeeWithSalary);
+  const offerBytes = await fillHrTemplate(
+    "offer",
+    await offerPdf.save(),
+    employeeWithSalary,
+    offer.field_layout,
+  );
+  const joiningBytes = await fillHrTemplate(
+    "joining",
+    await joiningPdf.save(),
+    employeeWithSalary,
+    joining.field_layout,
+  );
   const createdKeys: string[] = [];
   try {
     createdKeys.push(await putGeneratedPdf("offer", offerBytes));
@@ -604,11 +717,16 @@ export async function configureHrTemplate(
   type: HrDocumentType,
   key: string,
   fileName: string,
+  fieldLayout: readonly HrTemplatePlacement[] = [],
 ): Promise<{ type: HrDocumentType; file_name: string; updated_at: Date }> {
   validateFileName(fileName);
   const { pdf: templatePdf, bytes: templateBytes } = await loadTemplate(type, key);
   const fields = templatePdf.getForm().getFields().map((field) => field.getName());
-  validateTemplateFields(type, fields);
+  if (fieldLayout.length) {
+    validateTemplateLayout(type, templatePdf.getPageCount(), fieldLayout);
+  } else {
+    validateTemplateFields(type, fields);
+  }
 
   const client = await pool.connect();
   const generatedKeys: string[] = [];
@@ -622,6 +740,7 @@ export async function configureHrTemplate(
       file_name: fileName,
       s3_key: key,
       updated_at: now,
+      field_layout: [...fieldLayout],
     };
     const templates = await loadConfiguredTemplates(
       client,
@@ -668,7 +787,17 @@ export async function configureHrTemplate(
         const employee = fullEmployeeFromRow(row);
         const documents: Array<{ type: HrDocumentType; key: string }> = [];
         for (const templateType of ["offer", "joining"] as const) {
-          const bytes = await fillHrTemplate(templateType, pdfs.get(templateType)!, employee);
+          const template = templates.get(templateType);
+          const templateBytes = pdfs.get(templateType);
+          if (!template || !templateBytes) {
+            throw new Error(`The ${templateType} template could not be loaded`);
+          }
+          const bytes = await fillHrTemplate(
+            templateType,
+            templateBytes,
+            employee,
+            template.field_layout,
+          );
           const generatedKey = await putGeneratedPdf(templateType, bytes);
           generatedKeys.push(generatedKey);
           documents.push({ type: templateType, key: generatedKey });
@@ -677,13 +806,13 @@ export async function configureHrTemplate(
       }
     }
     const result = await client.query<{ type: HrDocumentType; file_name: string; updated_at: Date }>(
-      `INSERT INTO hr_document_templates (type, file_name, s3_key, updated_at)
-       VALUES ($1, $2, $3, NOW())
+      `INSERT INTO hr_document_templates (type, file_name, s3_key, field_layout, updated_at)
+       VALUES ($1, $2, $3, $4, NOW())
        ON CONFLICT (type)
        DO UPDATE SET file_name = EXCLUDED.file_name, s3_key = EXCLUDED.s3_key,
-                     updated_at = NOW()
+                     field_layout = EXCLUDED.field_layout, updated_at = NOW()
        RETURNING type, file_name, updated_at`,
-      [type, fileName, key],
+      [type, fileName, key, JSON.stringify(fieldLayout)],
     );
     const saved = result.rows[0];
     if (!saved) throw new Error("Saved HR template could not be loaded");
@@ -711,7 +840,7 @@ export async function configureHrTemplate(
 
 export async function listHrTemplates(): Promise<HrTemplateSummary[]> {
   const result = await pool.query<TemplateRow>(
-    "SELECT type, file_name, s3_key, updated_at FROM hr_document_templates",
+    "SELECT type, file_name, s3_key, updated_at, field_layout FROM hr_document_templates",
   );
   const configured = new Map(result.rows.map((row) => [row.type, row]));
   return (["offer", "joining"] as const).map((type) => {
