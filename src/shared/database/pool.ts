@@ -10,6 +10,6 @@ if (!connectionString) {
 export const pool = new Pool({
   connectionString,
   max: 20,
-  idleTimeoutMillis: 30_000,
+  idleTimeoutMillis: 5 * 60_000,
   connectionTimeoutMillis: 30_000,
 });

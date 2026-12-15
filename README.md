@@ -224,21 +224,24 @@ create, update, and get APIs. They are encrypted together with AES-256-GCM in
 Migration `017_employee_bank_and_hr_documents.sql` adds the encrypted fields
 and HR template/document records.
 
-Admins configure private AcroForm PDFs using:
+Admins configure private PDF letter templates using:
 
 - `GET /hr/templates`
 - `POST /hr/templates/upload` with `{type, file_name, content_type:
   "application/pdf", content_length}`; upload the file as multipart field
   `file` to the returned presigned POST.
-- `POST /hr/templates` with `{type, key, file_name}` to verify and save the
-  uploaded template.
+- `POST /hr/templates` with `{type, key, file_name, field_layout}` to verify
+  and save an editor-configured template. `field_layout` positions employee
+  data, fixed text, and blank boxes on PDF pages; the source PDF does not need
+  pre-existing AcroForm fields. Omitting `field_layout` retains support for
+  legacy templates with AcroForm fields.
 - `GET /employees/:id/documents/:type/download` (`type` is `offer` or
   `joining`) to get a short-lived signed URL.
 
 Both templates must be configured before employee PDFs are generated. Saving
 or replacing either template regenerates both letters for existing employees;
 employee create/update regenerates both within the employee transaction. The
-supported AcroForm field names are `employee_name`, `first_name`, `last_name`,
+supported employee data fields are `employee_name`, `first_name`, `last_name`,
 `employee_id`, `email`, `mobile_number`, `joining_date`, `department`,
 `designation`, `branch_name`, `reporting_manager`, `employment_type`,
 `probation_period`, `bank_name`, `bank_branch_name`,
@@ -246,9 +249,9 @@ supported AcroForm field names are `employee_name`, `first_name`, `last_name`,
 `bank_ifsc_code`, `issue_date`, `basic_salary`, and `monthly_salary`.
 The `employee_id` placeholder is populated with the human-readable employee
 number (for example, `EMP-000001`).
-Required fields are employee name, first/last name, employee ID, email, mobile
-number, joining date, department, designation, branch name, and issue date.
-Salary fields are optional; they use the latest salary record, where
+The editor can place any supported employee data field; it does not require
+every field to be present in a template. Salary fields use the latest salary
+record, where
 `monthly_salary` is basic salary plus allowances, and are blank when no salary
 is configured. Employee list records expose only the
 `offer_letter_available` and `joining_letter_available` booleans.
@@ -338,6 +341,8 @@ Migrations are in `src/db/migrations/`:
     persists the separate disbursement approval or rejection audit.
 21. `021_personal_loan_disbursement_proofs.sql` — tracks private agent-uploaded
     loan delivery proof images and their upload status.
+22. `022_hr_template_field_layout.sql` — stores custom field placements for HR
+    PDF templates.
 
 Run migrations with:
 

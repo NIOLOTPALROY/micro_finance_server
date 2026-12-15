@@ -60,6 +60,32 @@ export const saveHrTemplateBodySchema = {
     type: { type: "string", enum: ["offer", "joining"] },
     key: { type: "string", minLength: 1, maxLength: 1024 },
     file_name: { type: "string", minLength: 5, maxLength: 255, pattern: "\\.[pP][dD][fF]$" },
+    field_layout: {
+      type: "array",
+      maxItems: 200,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "id", "kind", "page", "x", "y", "width", "height",
+          "font_size", "color", "bold",
+        ],
+        properties: {
+          id: { type: "string", minLength: 1, maxLength: 100 },
+          kind: { type: "string", enum: ["employee_field", "static_text", "blank"] },
+          field: { type: "string", maxLength: 100 },
+          text: { type: "string", maxLength: 500 },
+          page: { type: "integer", minimum: 0, maximum: 100 },
+          x: { type: "number", minimum: 0, maximum: 1 },
+          y: { type: "number", minimum: 0, maximum: 1 },
+          width: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+          height: { type: "number", exclusiveMinimum: 0, maximum: 1 },
+          font_size: { type: "number", minimum: 6, maximum: 72 },
+          color: { type: "string", pattern: "^#[0-9A-Fa-f]{6}$" },
+          bold: { type: "boolean" },
+        },
+      },
+    },
   },
 } as const;
 
