@@ -262,6 +262,28 @@ API endpoints, schemas, and examples are maintained in Swagger rather than
 duplicated in this README. Start the service and open
 `http://localhost:3001/docs` to view the current documentation.
 
+## WhatsApp loan notifications
+
+The API can send WhatsApp Cloud API utility templates for accepted personal
+loan applications, completed disbursements, and repayment reminders three days
+before an installment is due. Apply migration
+`023_whatsapp_notification_outbox.sql` before starting the notification worker.
+
+Configure `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`,
+`WHATSAPP_BUSINESS_ACCOUNT_ID`, and `WHATSAPP_API_VERSION` as backend
+environment variables. Set `WHATSAPP_TEMPLATE_LANGUAGE` to the exact locale
+shown for the approved templates (for example, `en_US`). Keep
+`WHATSAPP_NOTIFICATIONS_ENABLED=false` until all three templates are approved
+in WhatsApp Manager; enable it only after confirming the template names and
+language. Never expose the access token to the frontend or logs.
+
+Notifications are queued transactionally and delivered by a retrying outbox
+worker. The worker checks the member's current WhatsApp consent before sending.
+Members with withdrawn consent are skipped. Repayment reminders use the
+Asia/Kolkata business date and are queued after 09:00 for unpaid installments
+due three days later. A `sent` outbox status means Meta accepted the request;
+delivery receipts are not tracked without a WhatsApp webhook.
+
 Personal-loan applications use two approval stages. `POST
 /api/personal-loan-applications/{id}/decision` accepts either
 `{ "decision": "accept" }` or `{ "decision": "reject", "note": "Reason" }`;
@@ -343,6 +365,8 @@ Migrations are in `src/db/migrations/`:
     loan delivery proof images and their upload status.
 22. `022_hr_template_field_layout.sql` — stores custom field placements for HR
     PDF templates.
+23. `023_whatsapp_notification_outbox.sql` — stores queued WhatsApp loan
+    notifications and retry state.
 
 Run migrations with:
 

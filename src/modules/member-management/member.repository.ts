@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../../shared/database/pool";
 import {
@@ -57,24 +56,6 @@ interface MemberDatabaseRow extends QueryResultRow {
 interface SectionMetadata {
   values: Record<string, unknown>;
   now: string[];
-}
-
-type RegistrationTimingCallback = (
-  stage: string,
-  durationMs: number,
-) => void;
-
-async function timeRegistrationStage<T>(
-  stage: string,
-  callback: RegistrationTimingCallback | undefined,
-  operation: () => Promise<T>,
-): Promise<T> {
-  const startedAt = performance.now();
-  try {
-    return await operation();
-  } finally {
-    callback?.(stage, Math.round(performance.now() - startedAt));
-  }
 }
 
 const memberColumns: ReadonlyArray<
@@ -791,30 +772,13 @@ export class MemberRepository {
   static async create(
     input: CreateMemberInput,
     actorId: string,
-    onTiming?: RegistrationTimingCallback,
   ): Promise<Member> {
-    const client = await timeRegistrationStage(
-      "databaseConnection",
-      onTiming,
-      () => pool.connect(),
-    );
+    const client = await pool.connect();
     try {
-      await timeRegistrationStage(
-        "transactionBegin",
-        onTiming,
-        () => client.query("BEGIN"),
-      );
-      const branchId = await timeRegistrationStage(
-        "branchLookup",
-        onTiming,
-        () => getDefaultBranchId(client, input.branch_id),
-      );
+      await client.query("BEGIN");
+      const branchId = await getDefaultBranchId(client, input.branch_id);
       const requestedAgentId = input.registered_by_employee_id ?? actorId;
-      const requestedAgent = await timeRegistrationStage(
-        "registrationAgentLookup",
-        onTiming,
-        () => findActiveRegistrationAgent(client, requestedAgentId),
-      );
+      const requestedAgent = await findActiveRegistrationAgent(client, requestedAgentId);
       if (input.registered_by_employee_id && !requestedAgent) {
         throw invalidRegistrationAgentError();
       }
@@ -841,41 +805,25 @@ export class MemberRepository {
         actorId,
         actorId,
       ];
-      const userId = await timeRegistrationStage(
-        "memberAndSectionsInsert",
-        onTiming,
-        () => insertMemberWithSections(
-          client,
-          names,
-          values,
-          input,
-          actorId,
-        ),
+      const userId = await insertMemberWithSections(
+        client,
+        names,
+        values,
+        input,
+        actorId,
       );
 
-      await timeRegistrationStage(
-        "sensitiveData",
-        onTiming,
-        () => saveSensitiveData(
-          client,
-          userId,
-          providedSensitiveUpdates(input),
-        ),
+      await saveSensitiveData(
+        client,
+        userId,
+        providedSensitiveUpdates(input),
       );
-      const member = await timeRegistrationStage(
-        "finalMemberRead",
-        onTiming,
-        () => selectMember(client, userId),
-      );
+      const member = await selectMember(client, userId);
       if (!member) {
         throw new Error("Created member could not be loaded");
       }
 
-      await timeRegistrationStage(
-        "commit",
-        onTiming,
-        () => client.query("COMMIT"),
-      );
+      await client.query("COMMIT");
       return member;
     } catch (error) {
       return rollbackAndRethrow(client, error);

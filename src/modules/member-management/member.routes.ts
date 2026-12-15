@@ -1,4 +1,3 @@
-import { performance } from "node:perf_hooks";
 import type { FastifyInstance } from "fastify";
 import { requirePermission, requireRole } from "../auth/auth.middleware";
 import {
@@ -144,32 +143,8 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
                 return reply.status(401).send({ error: "Not authenticated" });
             }
 
-            const startedAt = performance.now();
             await validateMemberFileReferences(req.body);
-            const fileValidationMs = performance.now() - startedAt;
-
-            const persistenceStartedAt = performance.now();
-            const persistenceStages: Record<string, number> = {};
-            const member = await MemberRepository.create(
-                req.body,
-                actorId,
-                (stage, durationMs) => {
-                    persistenceStages[stage] = durationMs;
-                },
-            );
-            const persistenceMs = performance.now() - persistenceStartedAt;
-            const durationMs = performance.now() - startedAt;
-            if (durationMs >= 1000) {
-                req.log.info(
-                    {
-                        durationMs: Math.round(durationMs),
-                        fileValidationMs: Math.round(fileValidationMs),
-                        persistenceMs: Math.round(persistenceMs),
-                        persistenceStages,
-                    },
-                    "Slow member registration",
-                );
-            }
+            const member = await MemberRepository.create(req.body, actorId);
             return reply.status(201).send({ member });
         },
     );

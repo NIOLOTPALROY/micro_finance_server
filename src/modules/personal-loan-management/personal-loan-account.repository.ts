@@ -13,6 +13,7 @@ import type {
   PersonalLoanApplicationActivity,
   PersonalLoanDisbursementBody,
 } from "./personal-loan-application.types";
+import { enqueueLoanDisbursed } from "../whatsapp/whatsapp-notifications";
 
 interface AccountRow extends QueryResultRow {
   id: string;
@@ -502,6 +503,7 @@ export class PersonalLoanAccountRepository {
          WHERE id = $1`,
         [row.id, JSON.stringify(activity), actorId, actorName, new Date(activity.date)],
       );
+      await enqueueLoanDisbursed(client, row.member_id, account.id);
       await client.query("COMMIT");
       const detail = await findDetail(account.account_number);
       if (!detail) throw new Error("Created personal loan account could not be loaded");
