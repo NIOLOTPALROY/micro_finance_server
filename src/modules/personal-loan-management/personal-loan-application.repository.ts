@@ -3,12 +3,14 @@ import {
   createDecipheriv,
   randomBytes,
 } from "node:crypto";
+import type { QueryResultRow } from "pg";
 import { pool } from "../../shared/database/pool";
 import type {
   PersonalLoanApplication,
   PersonalLoanApplicationActivity,
   PersonalLoanApplicationBody,
   PersonalLoanApplicationDraft,
+  PersonalLoanApplicationSummary,
   PersonalLoanApplicationStatus,
   PersonalLoanTransitionBody,
 } from "./personal-loan-application.types";
@@ -55,6 +57,31 @@ export interface ApplicationRow {
   disbursement_decision_at: Date | null;
   disbursement_decision_note: string | null;
   disbursement_proof_status: "Pending Upload" | "Uploaded" | null;
+}
+
+interface ApplicationSummaryRow extends QueryResultRow {
+  application_number: string;
+  member_number: string;
+  status: PersonalLoanApplicationStatus;
+  applicant_name: string;
+  mobile_number: string;
+  branch_name: string;
+  requested_amount: string | number;
+  application_date: string;
+  assigned_employee: string;
+  application_data_nonce: Buffer;
+  application_data_ciphertext: Buffer;
+  application_data_auth_tag: Buffer;
+  created_at: Date;
+  submitted_at: Date | null;
+  verification_status: PersonalLoanApplication["verificationStatus"];
+  verification_officer: string;
+  verification_result: string;
+  current_approval_level: string;
+  assigned_approver: string;
+  application_decision_by_name: string | null;
+  application_decision_at: Date | null;
+  disbursement_proof_status: PersonalLoanApplication["disbursementProofStatus"];
 }
 
 interface MemberApplicationSnapshot {
@@ -259,14 +286,46 @@ const rowColumns = `
    LIMIT 1) AS disbursement_proof_status`;
 
 export class PersonalLoanApplicationRepository {
-  static async findAll(): Promise<PersonalLoanApplication[]> {
-    const result = await pool.query<ApplicationRow>(
-      `SELECT ${rowColumns}
+  static async findAllSummaries(): Promise<PersonalLoanApplicationSummary[]> {
+    const result = await pool.query<ApplicationSummaryRow>(
+      `SELECT pa.application_number, pa.member_number, pa.status,
+              pa.applicant_name, pa.mobile_number, pa.branch_name,
+              pa.requested_amount, pa.application_date, pa.assigned_employee,
+              pa.application_data_nonce, pa.application_data_ciphertext,
+              pa.application_data_auth_tag, pa.created_at, pa.submitted_at,
+              pa.verification_status, pa.verification_officer,
+              pa.verification_result, pa.current_approval_level,
+              pa.assigned_approver, pa.application_decision_by_name,
+              pa.application_decision_at,
+              (SELECT proof.status
+               FROM personal_loan_disbursement_proofs AS proof
+               WHERE proof.application_id = pa.id AND proof.is_current
+               LIMIT 1) AS disbursement_proof_status
        FROM personal_loan_applications AS pa
-       JOIN users AS creator ON creator.id = pa.created_by
        ORDER BY pa.created_at DESC, pa.application_number DESC`,
     );
-    return result.rows.map(createApplication);
+    return result.rows.map((row) => ({
+      id: row.application_number,
+      status: row.status,
+      submittedAt: (row.submitted_at ?? row.created_at).toISOString(),
+      verificationStatus: row.verification_status,
+      verificationOfficer: row.verification_officer,
+      verificationResult: row.verification_result,
+      currentApprovalLevel: row.current_approval_level,
+      assignedApprover: row.assigned_approver,
+      applicationDecisionByName: row.application_decision_by_name,
+      applicationDecisionAt: row.application_decision_at?.toISOString() ?? null,
+      disbursementProofStatus: row.disbursement_proof_status,
+      loanType: "Personal",
+      memberId: row.member_number,
+      applicantName: row.applicant_name,
+      mobileNumber: row.mobile_number,
+      branch: row.branch_name,
+      requestedAmount: Number(row.requested_amount),
+      purpose: decryptApplication(row).purpose,
+      applicationDate: row.application_date,
+      assignedEmployee: row.assigned_employee,
+    }));
   }
 
   static async findById(applicationNumber: string): Promise<PersonalLoanApplication | null> {

@@ -1,10 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildFast2SmsWhatsAppEndpoint,
   buildWhatsAppTemplatePayload,
   normalizeWhatsAppRecipient,
 } from "../modules/whatsapp/whatsapp-notifications";
 
-describe("WhatsApp notification payloads", () => {
+describe("Fast2SMS WhatsApp notifications", () => {
+  it("uses the Fast2SMS WhatsApp API endpoint", () => {
+    expect(buildFast2SmsWhatsAppEndpoint("v26.0", "123456789")).toBe(
+      "https://www.fast2sms.com/dev/whatsapp/v26.0/123456789/messages",
+    );
+    expect(buildFast2SmsWhatsAppEndpoint("26.0", "123456789")).toBe(
+      "https://www.fast2sms.com/dev/whatsapp/v26.0/123456789/messages",
+    );
+  });
+
   it("normalizes Indian mobile numbers and preserves international numbers", () => {
     expect(normalizeWhatsAppRecipient("9000000000")).toBe("919000000000");
     expect(normalizeWhatsAppRecipient("+91 90000 00000")).toBe("919000000000");

@@ -264,25 +264,29 @@ duplicated in this README. Start the service and open
 
 ## WhatsApp loan notifications
 
-The API can send WhatsApp Cloud API utility templates for accepted personal
+The API sends WhatsApp utility templates through Fast2SMS for accepted personal
 loan applications, completed disbursements, and repayment reminders three days
 before an installment is due. Apply migration
 `023_whatsapp_notification_outbox.sql` before starting the notification worker.
 
-Configure `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`,
-`WHATSAPP_BUSINESS_ACCOUNT_ID`, and `WHATSAPP_API_VERSION` as backend
-environment variables. Set `WHATSAPP_TEMPLATE_LANGUAGE` to the exact locale
-shown for the approved templates (for example, `en_US`). Keep
-`WHATSAPP_NOTIFICATIONS_ENABLED=false` until all three templates are approved
-in WhatsApp Manager; enable it only after confirming the template names and
-language. Never expose the access token to the frontend or logs.
+In Fast2SMS, activate WhatsApp API, connect the sending number, and make sure
+the `loan_application_accepted`, `loan_disbursed`, and `payment_due_reminder`
+templates are approved for that number. Configure `FAST2SMS_API_KEY` from
+Fast2SMS Settings > API Key and `FAST2SMS_PHONE_NUMBER_ID` from the Fast2SMS
+WhatsApp account. The optional `FAST2SMS_API_VERSION` defaults to `v26.0`.
+Set `WHATSAPP_TEMPLATE_LANGUAGE` to the exact language code shown for the
+approved templates (for example, `en`). Keep
+`WHATSAPP_NOTIFICATIONS_ENABLED=false` until the Fast2SMS credentials and
+template names/language are verified; then enable it. Keep the API key only in
+the backend environment, never in the frontend or logs. Direct Meta access
+tokens and WABA IDs are not used by this integration.
 
 Notifications are queued transactionally and delivered by a retrying outbox
 worker. The worker checks the member's current WhatsApp consent before sending.
 Members with withdrawn consent are skipped. Repayment reminders use the
 Asia/Kolkata business date and are queued after 09:00 for unpaid installments
-due three days later. A `sent` outbox status means Meta accepted the request;
-delivery receipts are not tracked without a WhatsApp webhook.
+due three days later. A `sent` outbox status means Fast2SMS accepted the
+request; delivery receipts are not currently tracked by the backend.
 
 Personal-loan applications use two approval stages. `POST
 /api/personal-loan-applications/{id}/decision` accepts either

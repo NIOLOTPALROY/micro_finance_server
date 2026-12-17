@@ -295,13 +295,54 @@ const applicationItemResponseSchema = {
     },
 } as const;
 
+const personalLoanApplicationSummaryResponseSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: [
+        "id", "status", "submittedAt", "verificationStatus",
+        "verificationOfficer", "verificationResult", "currentApprovalLevel",
+        "assignedApprover", "applicationDecisionByName",
+        "applicationDecisionAt", "disbursementProofStatus", "loanType",
+        "applicantName", "memberId", "mobileNumber", "branch",
+        "requestedAmount", "purpose", "applicationDate", "assignedEmployee",
+    ],
+    properties: {
+        id: { type: "string" },
+        status: {
+            type: "string",
+            enum: ["Draft", "Pending Verification", "Pending Approval", "Approved", "Pending Disbursement", "Disbursement Rejected", "Rejected", "Returned for Correction", "Disbursed"],
+        },
+        submittedAt: { type: "string", format: "date-time" },
+        verificationStatus: { type: "string", enum: ["Pending", "Verified", "Issues found"] },
+        verificationOfficer: { type: "string" },
+        verificationResult: { type: "string" },
+        currentApprovalLevel: { type: "string" },
+        assignedApprover: { type: "string" },
+        applicationDecisionByName: { type: ["string", "null"] },
+        applicationDecisionAt: { type: ["string", "null"], format: "date-time" },
+        disbursementProofStatus: {
+            type: ["string", "null"],
+            enum: ["Pending Upload", "Uploaded", null],
+        },
+        loanType: { type: "string", const: "Personal" },
+        applicantName: { type: "string" },
+        memberId: { type: "string" },
+        mobileNumber: { type: "string" },
+        branch: { type: "string" },
+        requestedAmount: { type: "number" },
+        purpose: { type: "string" },
+        applicationDate: { type: "string", format: "date" },
+        assignedEmployee: { type: "string" },
+    },
+} as const;
+
 const applicationListResponseSchema = {
     type: "object",
     required: ["data"],
     properties: {
         data: {
             type: "array",
-            items: personalLoanApplicationResponseSchema,
+            items: personalLoanApplicationSummaryResponseSchema,
         },
     },
 } as const;
@@ -643,7 +684,7 @@ export async function personalLoanApplicationRoutes(
                 tags: ["Personal loan applications"],
                 summary: "List personal loan applications",
                 description:
-                    "Returns saved personal loan applications in newest-first order. Requires an authenticated administrator or an employee with personal_loans.read.",
+                    "Returns only application summary fields in newest-first order. Fetch full details from GET /personal-loan-applications/{id} when needed. Requires an authenticated administrator or an employee with personal_loans.read.",
                 response: {
                     200: applicationListResponseSchema,
                     401: errorResponseSchema,
@@ -651,7 +692,7 @@ export async function personalLoanApplicationRoutes(
                 },
             },
         },
-        async () => ({ data: await PersonalLoanApplicationRepository.findAll() }),
+        async () => ({ data: await PersonalLoanApplicationRepository.findAllSummaries() }),
     );
 
     typedApp.get<{ Params: { id: string } }>(
