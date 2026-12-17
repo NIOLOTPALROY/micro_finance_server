@@ -125,6 +125,8 @@ describe("Personal loan application API", () => {
     const disburse = paths?.["/api/personal-loan-applications/{id}/disburse"]?.post;
     const disbursementRejection = paths?.["/api/personal-loan-applications/{id}/disbursement-rejection"]?.post;
     const accounts = paths?.["/api/personal-loan-accounts"]?.get;
+    const collections = paths?.["/api/personal-loan-collections"]?.get;
+    const repaymentHistory = paths?.["/api/personal-loan-repayments"]?.get;
     const mobileList = paths?.["/api/mobile/loan-applications"]?.get;
     const proofUpload = paths?.["/api/mobile/loan-applications/{id}/disbursement-proof/upload"]?.post;
     const proofComplete = paths?.["/api/mobile/loan-applications/{id}/disbursement-proof/complete"]?.post;
@@ -157,6 +159,9 @@ describe("Personal loan application API", () => {
     expect(JSON.stringify(list?.responses)).toContain("applicationDecisionByName");
     expect(JSON.stringify(list?.responses)).toContain("disbursementDecisionNote");
     expect(accounts?.summary).toBe("List personal loan accounts");
+    expect(collections?.summary).toBe("List personal loan installments for collection");
+    expect(JSON.stringify(collections)).toContain("overdue");
+    expect(repaymentHistory?.summary).toBe("List recorded personal loan repayments");
     expect(mobileList?.summary).toContain("authenticated employee");
     expect(mobileList?.tags).toContain("Mobile loan agent");
     expect(mobileList?.security).toContainEqual({ sessionCookie: [] });

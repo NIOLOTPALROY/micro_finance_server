@@ -12,6 +12,7 @@ import type {
   PersonalLoanApplicationStatus,
   PersonalLoanTransitionBody,
 } from "./personal-loan-application.types";
+import { enqueueLoanApplicationAccepted } from "../whatsapp/whatsapp-notifications";
 
 interface EncryptedApplication {
   nonce: Buffer;
@@ -20,6 +21,7 @@ interface EncryptedApplication {
 }
 
 export interface ApplicationRow {
+  id: string;
   application_number: string;
   member_id: string;
   member_number: string;
@@ -238,7 +240,7 @@ async function findActorName(actorId: string): Promise<string> {
 }
 
 const rowColumns = `
-  pa.application_number, pa.member_id, pa.member_number, pa.status,
+  pa.id, pa.application_number, pa.member_id, pa.member_number, pa.status,
   pa.applicant_name, pa.mobile_number, pa.branch_name,
   pa.requested_amount, pa.application_date,
   pa.application_data_nonce, pa.application_data_ciphertext,
@@ -521,6 +523,14 @@ export class PersonalLoanApplicationRepository {
          WHERE pa.application_number = $1`,
         [applicationNumber],
       );
+      if (action === "decision" && input.decision === "accept") {
+        await enqueueLoanApplicationAccepted(
+          client,
+          current.member_id,
+          current.id,
+          current.application_number,
+        );
+      }
       await client.query("COMMIT");
       const row = updated.rows[0];
       if (!row) {
