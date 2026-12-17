@@ -1,0 +1,1049 @@
+import type { FastifyInstance } from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { authenticate, requirePermission } from "../auth/auth.middleware";
+import { pool } from "../../shared/database/pool";
+import { PersonalLoanApplicationRepository } from "./personal-loan-application.repository";
+import { PersonalLoanAccountRepository } from "./personal-loan-account.repository";
+import type { PersonalLoanCollectionQuery } from "./personal-loan-account.repository";
+import { personalLoanAgentRoutes } from "./personal-loan-agent.routes";
+import type { PersonalLoanRepaymentBody } from "./personal-loan-account.types";
+import type {
+    PersonalLoanApplicationBody,
+    PersonalLoanDisbursementBody,
+    PersonalLoanDisbursementRejectionBody,
+    PersonalLoanTransitionBody,
+} from "./personal-loan-application.types";
+
+const documentSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["name", "type", "size"],
+    properties: {
+        name: { type: "string", minLength: 1, maxLength: 255 },
+        type: { type: "string", maxLength: 100 },
+        size: { type: "integer", minimum: 0 },
+        category: { type: "string", maxLength: 100 },
+    },
+} as const;
+
+const applicationSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: [
+        "loanType", "memberRecordId", "applicantName", "memberId",
+        "mobileNumber", "branch", "requestedAmount", "purpose",
+        "applicationDate", "assignedEmployee", "member", "loan", "interest",
+        "repayment", "guarantor", "documents",
+    ],
+    properties: {
+        loanType: { type: "string", const: "Personal" },
+        memberRecordId: { type: "string", format: "uuid" },
+        applicantName: { type: "string", minLength: 1, maxLength: 200 },
+        memberId: { type: "string", minLength: 1, maxLength: 50 },
+        mobileNumber: { type: "string", minLength: 1, maxLength: 30 },
+        branch: { type: "string", minLength: 1, maxLength: 200 },
+        requestedAmount: { type: "number", minimum: 1000, maximum: 999999999999.99 },
+        purpose: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" },
+        applicationDate: { type: "string", format: "date" },
+        assignedEmployee: { type: "string", maxLength: 200 },
+        member: {
+            type: "object",
+            additionalProperties: false,
+            required: ["registrationDate", "kycStatus", "address"],
+            properties: {
+                registrationDate: { type: "string", maxLength: 30 },
+                kycStatus: { type: "string", maxLength: 100 },
+                existingActiveLoans: { type: "integer", minimum: 0 },
+                address: { type: "string", maxLength: 2000 },
+            },
+        },
+        loan: {
+            type: "object",
+            additionalProperties: false,
+            required: ["product", "duration", "durationUnit", "remarks"],
+            properties: {
+                product: { type: "string", minLength: 1, maxLength: 200 },
+                duration: { type: "integer", minimum: 1, maximum: 1200 },
+                durationUnit: { type: "string", enum: ["Days", "Weeks", "Fortnights", "Months"] },
+                remarks: { type: "string", maxLength: 2000 },
+            },
+        },
+        interest: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+                "method", "annualRate", "processingFee", "insuranceCharge",
+                "otherCharges", "penaltyAmount", "estimatedInterest",
+                "estimatedTotalRepayment", "estimatedInstalment",
+            ],
+            properties: {
+                method: { type: "string", enum: ["Flat", "Reducing Balance"] },
+                annualRate: { type: "number", minimum: 0, maximum: 1000 },
+                processingFee: { type: "number", minimum: 0 },
+                insuranceCharge: { type: "number", minimum: 0 },
+                otherCharges: { type: "number", minimum: 0 },
+                penaltyAmount: { type: "number", minimum: 0 },
+                estimatedInterest: { type: "number", minimum: 0 },
+                estimatedTotalRepayment: { type: "number", minimum: 0 },
+                estimatedInstalment: { type: "number", minimum: 0 },
+            },
+        },
+        repayment: {
+            type: "object",
+            additionalProperties: false,
+            required: [
+                "frequency", "firstRepaymentDate", "numberOfInstalments",
+                "gracePeriod", "nonWorkingDayAdjustment", "roundingMethod",
+            ],
+            properties: {
+                frequency: { type: "string", enum: ["Daily", "Weekly", "Fortnightly", "Monthly", "Custom"] },
+                customIntervalDays: { type: "integer", minimum: 1, maximum: 365 },
+                firstRepaymentDate: { type: "string", format: "date" },
+                numberOfInstalments: { type: "integer", minimum: 1, maximum: 10000 },
+                gracePeriod: { type: "string", maxLength: 100 },
+                nonWorkingDayAdjustment: { type: "string", maxLength: 100 },
+                roundingMethod: { type: "string", maxLength: 100 },
+            },
+        },
+        guarantor: {
+            type: "object",
+            additionalProperties: false,
+            required: ["name", "relationship", "mobileNumber", "address", "identityVerificationStatus"],
+            properties: {
+                name: { type: "string", maxLength: 200 },
+                relationship: { type: "string", maxLength: 100 },
+                mobileNumber: { type: "string", maxLength: 30 },
+                address: { type: "string", maxLength: 2000 },
+                identityVerificationStatus: { type: "string", maxLength: 100 },
+            },
+        },
+        documents: { type: "array", maxItems: 20, items: documentSchema },
+    },
+} as const;
+
+const bodySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["application", "status"],
+    properties: {
+        application: applicationSchema,
+        status: { type: "string", enum: ["Draft", "Pending Verification"] },
+    },
+} as const;
+
+const errorResponseSchema = {
+    type: "object",
+    properties: {
+        statusCode: { type: "integer" },
+        code: { type: "string" },
+        error: { type: "string" },
+        message: { type: "string" },
+    },
+} as const;
+
+const personalLoanApplicationResponseSchema = {
+    type: "object",
+    required: [
+        "id", "status", "submittedAt", "verificationStatus",
+        "verificationOfficer", "verificationResult", "currentApprovalLevel",
+        "assignedApprover", "internalNotes", "activity", "loanType",
+        "applicationDecision", "applicationDecisionByName",
+        "applicationDecisionAt",
+        "applicationDecisionNote", "disbursementDecision",
+        "disbursementDecisionByName",
+        "disbursementDecisionAt", "disbursementDecisionNote",
+        "disbursementProofStatus",
+        "memberRecordId", "applicantName", "memberId", "mobileNumber",
+        "branch", "requestedAmount", "purpose", "applicationDate",
+        "assignedEmployee", "member", "loan", "interest", "repayment",
+        "guarantor", "documents",
+    ],
+    properties: {
+        id: { type: "string" },
+        status: {
+            type: "string",
+            enum: ["Draft", "Pending Verification", "Pending Approval", "Approved", "Pending Disbursement", "Disbursement Rejected", "Rejected", "Returned for Correction", "Disbursed"],
+        },
+        submittedAt: { type: "string", format: "date-time" },
+        verificationStatus: { type: "string", enum: ["Pending", "Verified", "Issues found"] },
+        verificationOfficer: { type: "string" },
+        verificationResult: { type: "string" },
+        currentApprovalLevel: { type: "string" },
+        assignedApprover: { type: "string" },
+        applicationDecision: { type: ["string", "null"], enum: ["Accepted", "Rejected", null] },
+        applicationDecisionByName: { type: ["string", "null"] },
+        applicationDecisionAt: { type: ["string", "null"], format: "date-time" },
+        applicationDecisionNote: { type: ["string", "null"] },
+        disbursementDecision: { type: ["string", "null"], enum: ["Approved", "Rejected", null] },
+        disbursementDecisionByName: { type: ["string", "null"] },
+        disbursementDecisionAt: { type: ["string", "null"], format: "date-time" },
+        disbursementDecisionNote: { type: ["string", "null"] },
+        disbursementProofStatus: {
+            type: ["string", "null"],
+            enum: ["Pending Upload", "Uploaded", null],
+        },
+        internalNotes: { type: "array", items: { type: "string" } },
+        activity: {
+            type: "array",
+            items: {
+                type: "object",
+                required: ["action", "actor", "date"],
+                properties: {
+                    action: { type: "string" },
+                    actor: { type: "string" },
+                    date: { type: "string", format: "date-time" },
+                },
+            },
+        },
+        loanType: { type: "string", const: "Personal" },
+        memberRecordId: { type: "string", format: "uuid" },
+        applicantName: { type: "string" },
+        memberId: { type: "string" },
+        mobileNumber: { type: "string" },
+        branch: { type: "string" },
+        requestedAmount: { type: "number" },
+        purpose: { type: "string" },
+        applicationDate: { type: "string", format: "date" },
+        assignedEmployee: { type: "string" },
+        member: {
+            type: "object",
+            required: ["registrationDate", "kycStatus", "address"],
+            properties: {
+                registrationDate: { type: "string" },
+                kycStatus: { type: "string" },
+                existingActiveLoans: { type: "integer", minimum: 0 },
+                address: { type: "string" },
+            },
+        },
+        loan: {
+            type: "object",
+            required: ["product", "duration", "durationUnit", "remarks"],
+            properties: {
+                product: { type: "string" },
+                duration: { type: "integer" },
+                durationUnit: { type: "string", enum: ["Days", "Weeks", "Fortnights", "Months"] },
+                remarks: { type: "string" },
+            },
+        },
+        interest: {
+            type: "object",
+            required: [
+                "method", "annualRate", "processingFee", "insuranceCharge",
+                "otherCharges", "penaltyAmount", "estimatedInterest",
+                "estimatedTotalRepayment", "estimatedInstalment",
+            ],
+            properties: {
+                method: { type: "string", enum: ["Flat", "Reducing Balance"] },
+                annualRate: { type: "number" },
+                processingFee: { type: "number" },
+                insuranceCharge: { type: "number" },
+                otherCharges: { type: "number" },
+                penaltyAmount: { type: "number" },
+                estimatedInterest: { type: "number" },
+                estimatedTotalRepayment: { type: "number" },
+                estimatedInstalment: { type: "number" },
+            },
+        },
+        repayment: {
+            type: "object",
+            required: [
+                "frequency", "firstRepaymentDate", "numberOfInstalments",
+                "gracePeriod", "nonWorkingDayAdjustment", "roundingMethod",
+            ],
+            properties: {
+                frequency: { type: "string", enum: ["Daily", "Weekly", "Fortnightly", "Monthly", "Custom"] },
+                customIntervalDays: { type: "integer", minimum: 1 },
+                firstRepaymentDate: { type: "string", format: "date" },
+                numberOfInstalments: { type: "integer" },
+                gracePeriod: { type: "string" },
+                nonWorkingDayAdjustment: { type: "string" },
+                roundingMethod: { type: "string" },
+            },
+        },
+        guarantor: {
+            type: "object",
+            required: ["name", "relationship", "mobileNumber", "address", "identityVerificationStatus"],
+            properties: {
+                name: { type: "string" },
+                relationship: { type: "string" },
+                mobileNumber: { type: "string" },
+                address: { type: "string" },
+                identityVerificationStatus: { type: "string" },
+            },
+        },
+        documents: {
+            type: "array",
+            items: {
+                type: "object",
+                required: ["name", "type", "size"],
+                properties: {
+                    name: { type: "string" },
+                    type: { type: "string" },
+                    size: { type: "integer" },
+                    category: { type: "string" },
+                },
+            },
+        },
+    },
+} as const;
+
+const applicationItemResponseSchema = {
+    type: "object",
+    required: ["application"],
+    properties: {
+        application: personalLoanApplicationResponseSchema,
+    },
+} as const;
+
+const applicationListResponseSchema = {
+    type: "object",
+    required: ["data"],
+    properties: {
+        data: {
+            type: "array",
+            items: personalLoanApplicationResponseSchema,
+        },
+    },
+} as const;
+
+const loanOfficerListResponseSchema = {
+    type: "object",
+    required: ["employees"],
+    properties: {
+        employees: {
+            type: "array",
+            items: {
+                type: "object",
+                required: ["id", "name"],
+                properties: {
+                    id: { type: "string", format: "uuid" },
+                    name: { type: "string" },
+                },
+            },
+        },
+    },
+} as const;
+
+const guarantorSummarySchema = {
+    type: "object",
+    required: ["name", "relationship", "mobileNumber", "address", "identityVerificationStatus"],
+    properties: {
+        name: { type: "string" },
+        relationship: { type: "string" },
+        mobileNumber: { type: "string" },
+        address: { type: "string" },
+        identityVerificationStatus: { type: "string" },
+    },
+} as const;
+
+const accountSummarySchema = {
+    type: "object",
+    required: [
+        "id", "applicationId", "memberRecordId", "memberId", "customerName",
+        "mobileNumber", "branch", "loanDate", "amount", "interest", "payable",
+        "payment", "due", "status", "product", "purpose", "guarantor",
+    ],
+    properties: {
+        id: { type: "string", description: "Account number used in account URLs." },
+        applicationId: { type: "string" },
+        memberRecordId: { type: "string", format: "uuid" },
+        memberId: { type: "string" },
+        customerName: { type: "string" },
+        mobileNumber: { type: "string" },
+        branch: { type: "string" },
+        loanDate: { type: "string", format: "date" },
+        amount: { type: "number" },
+        interest: { type: "number" },
+        payable: { type: "number" },
+        payment: { type: "number" },
+        due: { type: "number" },
+        status: { type: "string", enum: ["Active", "Closed"] },
+        product: { type: "string" },
+        purpose: { type: "string" },
+        guarantor: guarantorSummarySchema,
+    },
+} as const;
+
+const accountListResponseSchema = {
+    type: "object",
+    required: ["data"],
+    properties: { data: { type: "array", items: accountSummarySchema } },
+} as const;
+
+const overdueAccountSchema = {
+    ...accountSummarySchema,
+    required: [...accountSummarySchema.required, "overdueAmount", "daysPastDue", "nextDueDate"],
+    properties: {
+        ...accountSummarySchema.properties,
+        overdueAmount: { type: "number" },
+        daysPastDue: { type: "integer", minimum: 0 },
+        nextDueDate: { type: "string", format: "date" },
+    },
+} as const;
+
+const overdueListResponseSchema = {
+    type: "object",
+    required: ["data"],
+    properties: { data: { type: "array", items: overdueAccountSchema } },
+} as const;
+
+const accountDetailSchema = {
+    ...accountSummarySchema,
+    required: [...accountSummarySchema.required, "schedule", "transactions"],
+    properties: {
+        ...accountSummarySchema.properties,
+        schedule: {
+            type: "array",
+            items: {
+                type: "object",
+                required: ["installmentNumber", "dueDate", "amount", "paidAmount", "status"],
+                properties: {
+                    installmentNumber: { type: "integer" },
+                    dueDate: { type: "string", format: "date" },
+                    amount: { type: "number" },
+                    paidAmount: { type: "number" },
+                    status: { type: "string", enum: ["Pending", "Partial", "Paid"] },
+                },
+            },
+        },
+        transactions: {
+            type: "array",
+            items: {
+                type: "object",
+                required: ["id", "date", "amount", "paymentMethod", "reference", "receivedBy"],
+                properties: {
+                    id: { type: "string", format: "uuid" },
+                    date: { type: "string", format: "date" },
+                    amount: { type: "number" },
+                    paymentMethod: { type: "string", enum: ["Cash", "Bank transfer", "UPI", "Cheque"] },
+                    reference: { type: ["string", "null"] },
+                    receivedBy: { type: "string" },
+                },
+            },
+        },
+    },
+} as const;
+
+const accountDetailResponseSchema = {
+    type: "object",
+    required: ["account"],
+    properties: { account: accountDetailSchema },
+} as const;
+
+const repaymentBodySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["amount", "paymentMethod"],
+    properties: {
+        amount: { type: "number", exclusiveMinimum: 0, maximum: 999999999999.99 },
+        paymentMethod: { type: "string", enum: ["Cash", "Bank transfer", "UPI", "Cheque"] },
+        reference: { type: "string", maxLength: 200 },
+        notes: { type: "string", maxLength: 2000 },
+    },
+} as const;
+
+const verificationBodySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["decision"],
+    properties: {
+        decision: { type: "string", enum: ["pass", "return"] },
+        note: { type: "string", maxLength: 2000 },
+    },
+    allOf: [{
+        if: { properties: { decision: { const: "return" } }, required: ["decision"] },
+        then: { required: ["note"], properties: { note: { type: "string", minLength: 1, pattern: "\\S" } } },
+    }],
+} as const;
+
+const decisionBodySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["decision"],
+    properties: {
+        decision: { type: "string", enum: ["accept", "reject"] },
+        note: { type: "string", maxLength: 2000 },
+    },
+    allOf: [{
+        if: { properties: { decision: { const: "reject" } }, required: ["decision"] },
+        then: { required: ["note"], properties: { note: { type: "string", minLength: 1, pattern: "\\S" } } },
+    }],
+} as const;
+
+const disbursementRejectionBodySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["note"],
+    properties: {
+        note: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" },
+    },
+} as const;
+
+const disbursementBodySchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+        disbursementDate: { type: "string", format: "date" },
+    },
+} as const;
+
+const accountParamsSchema = {
+    type: "object",
+    required: ["id"],
+    properties: { id: { type: "string", pattern: "^PLA-[0-9]{4}-[0-9]{6,}$" } },
+} as const;
+
+const collectionQuerySchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+        from_date: { type: "string", format: "date" },
+        to_date: { type: "string", format: "date" },
+        search: { type: "string", maxLength: 200 },
+        status: { type: "string", enum: ["all", "unpaid", "overdue", "paid"], default: "all" },
+        page: { type: "integer", minimum: 1, default: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+    },
+} as const;
+
+const collectionInstallmentsResponseSchema = {
+    type: "object",
+    required: ["data", "total", "page", "limit", "summary"],
+    properties: {
+        data: {
+            type: "array",
+            items: {
+                type: "object",
+                required: [
+                    "id", "accountId", "accountNo", "memberRecordId", "memberId",
+                    "customerName", "mobileNumber", "branch", "product",
+                    "installmentNumber", "dueDate", "amount", "paidAmount",
+                    "outstanding", "status", "daysPastDue",
+                ],
+                properties: {
+                    id: { type: "string", format: "uuid" },
+                    accountId: { type: "string", format: "uuid" },
+                    accountNo: { type: "string" },
+                    memberRecordId: { type: "string", format: "uuid" },
+                    memberId: { type: "string" },
+                    customerName: { type: "string" },
+                    mobileNumber: { type: "string" },
+                    branch: { type: "string" },
+                    product: { type: "string" },
+                    installmentNumber: { type: "integer" },
+                    dueDate: { type: "string", format: "date" },
+                    amount: { type: "number" },
+                    paidAmount: { type: "number" },
+                    outstanding: { type: "number" },
+                    status: { type: "string", enum: ["Pending", "Partial", "Paid"] },
+                    daysPastDue: { type: "integer", minimum: 0 },
+                },
+            },
+        },
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        summary: {
+            type: "object",
+            required: ["scheduled", "paid", "outstanding"],
+            properties: {
+                scheduled: { type: "number" },
+                paid: { type: "number" },
+                outstanding: { type: "number" },
+            },
+        },
+    },
+} as const;
+
+const collectionRepaymentsResponseSchema = {
+    type: "object",
+    required: ["data", "total", "page", "limit", "totalAmount"],
+    properties: {
+        data: {
+            type: "array",
+            items: {
+                type: "object",
+                required: [
+                    "id", "accountNo", "memberId", "customerName", "branch",
+                    "date", "amount", "paymentMethod", "reference", "receivedBy",
+                ],
+                properties: {
+                    id: { type: "string", format: "uuid" },
+                    accountNo: { type: "string" },
+                    memberId: { type: "string" },
+                    customerName: { type: "string" },
+                    branch: { type: "string" },
+                    date: { type: "string", format: "date-time" },
+                    amount: { type: "number" },
+                    paymentMethod: { type: "string", enum: ["Cash", "Bank transfer", "UPI", "Cheque"] },
+                    reference: { type: ["string", "null"] },
+                    receivedBy: { type: "string" },
+                },
+            },
+        },
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        totalAmount: { type: "number" },
+    },
+} as const;
+
+const applicationParamsSchema = {
+    type: "object",
+    required: ["id"],
+    properties: { id: { type: "string", pattern: "^PL-[0-9]{4}-[0-9]{6,}$" } },
+} as const;
+
+interface PersonalLoanCollectionQuerystring {
+    from_date?: string;
+    to_date?: string;
+    search?: string;
+    status?: PersonalLoanCollectionQuery["status"];
+    page?: number;
+    limit?: number;
+}
+
+export async function personalLoanApplicationRoutes(
+    app: FastifyInstance,
+): Promise<void> {
+    const typedApp = app.withTypeProvider<ZodTypeProvider>();
+
+    typedApp.get(
+        "/personal-loan-officers",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.create")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "List active employees eligible to be assigned as loan officers",
+                description:
+                    "Returns active employee accounts. Administrators are not included; the client may use Admin as the default assignee.",
+                response: {
+                    200: loanOfficerListResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async () => {
+            const result = await pool.query<{ id: string; name: string }>(
+                `SELECT id, name
+         FROM users
+         WHERE role = 'employee' AND employee_status = 'active'
+         ORDER BY name, id`,
+            );
+            return { employees: result.rows };
+        },
+    );
+
+    typedApp.get(
+        "/personal-loan-applications",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "List personal loan applications",
+                description:
+                    "Returns saved personal loan applications in newest-first order. Requires an authenticated administrator or an employee with personal_loans.read.",
+                response: {
+                    200: applicationListResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async () => ({ data: await PersonalLoanApplicationRepository.findAll() }),
+    );
+
+    typedApp.get<{ Params: { id: string } }>(
+        "/personal-loan-applications/:id",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan applications", "Mobile loan agent"],
+                summary: "Get a personal loan application",
+                description:
+                    "Returns one saved application, including nullable first- and second-stage decision audit fields. Used by the mobile agent app after selecting an application; send the sessionId cookie from POST /auth/login. Requires personal_loans.read.",
+                security: [{ sessionCookie: [] }],
+                params: applicationParamsSchema,
+                response: {
+                    200: applicationItemResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                },
+            },
+        },
+        async (request, reply) => {
+            const application = await PersonalLoanApplicationRepository.findById(
+                request.params.id,
+            );
+            if (!application) {
+                return reply.status(404).send({
+                    statusCode: 404,
+                    code: "NOT_FOUND",
+                    error: "Not Found",
+                    message: "Personal loan application not found",
+                });
+            }
+            return { application };
+        },
+    );
+
+    typedApp.post<{ Body: PersonalLoanApplicationBody }>(
+        "/personal-loan-applications",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.create")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "Create a personal loan application",
+                description:
+                    "Creates a draft or submits an application for verification. The selected member's current identity, contact, branch, registration, and KYC data are loaded by the server; application details are encrypted at rest.",
+                body: bodySchema,
+                response: {
+                    201: applicationItemResponseSchema,
+                    400: errorResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    503: errorResponseSchema,
+                },
+            },
+        },
+        async (request, reply) => {
+            const application = await PersonalLoanApplicationRepository.create(
+                request.body,
+                request.session.userId!,
+            );
+            return reply.status(201).send({ application });
+        },
+    );
+
+    typedApp.patch<{ Params: { id: string }; Body: PersonalLoanApplicationBody }>(
+        "/personal-loan-applications/:id",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.create")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "Update or resubmit a personal loan application",
+                description:
+                    "Updates a draft or a returned-for-correction application created by the authenticated user. Set status to Pending Verification to submit it; other submitted applications cannot be edited through this endpoint.",
+                params: {
+                    type: "object",
+                    required: ["id"],
+                    properties: {
+                        id: {
+                            type: "string",
+                            pattern: "^PL-[0-9]{4}-[0-9]{6,}$",
+                            description: "Application number returned by the create endpoint.",
+                        },
+                    },
+                },
+                body: bodySchema,
+                response: {
+                    200: applicationItemResponseSchema,
+                    400: errorResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    503: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => ({
+            application: await PersonalLoanApplicationRepository.updateDraft(
+                request.params.id,
+                request.body,
+                request.session.userId!,
+            ),
+        }),
+    );
+
+    typedApp.post<{ Params: { id: string }; Body: PersonalLoanTransitionBody }>(
+        "/personal-loan-applications/:id/verify",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.verify")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "Verify a personal loan application",
+                description:
+                    "Pass moves a Pending Verification application to Pending Approval; return moves it to Returned for Correction. The transition and audit activity are persisted.",
+                params: applicationParamsSchema,
+                body: verificationBodySchema,
+                response: {
+                    200: applicationItemResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    409: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => ({
+            application: await PersonalLoanApplicationRepository.transition(
+                request.params.id,
+                "verify",
+                request.body,
+                request.session.userId!,
+            ),
+        }),
+    );
+
+    typedApp.post<{ Params: { id: string }; Body: PersonalLoanTransitionBody }>(
+        "/personal-loan-applications/:id/decision",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "Accept or reject a personal loan application",
+                description:
+                    "Accept or reject applications in Pending Verification or legacy Pending Approval. Acceptance moves the application to Pending Disbursement. Rejection requires a nonblank note. The decision and audit data are persisted.",
+                params: applicationParamsSchema,
+                body: decisionBodySchema,
+                response: {
+                    200: applicationItemResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    409: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => ({
+            application: await PersonalLoanApplicationRepository.transition(
+                request.params.id,
+                "decision",
+                request.body,
+                request.session.userId!,
+            ),
+        }),
+    );
+
+    typedApp.post<{ Params: { id: string }; Body: PersonalLoanDisbursementRejectionBody }>(
+        "/personal-loan-applications/:id/disbursement-rejection",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "Reject a personal loan disbursement",
+                description:
+                    "Rejects an application only while it is Pending Disbursement. A nonblank note and the reviewer audit data are persisted.",
+                params: applicationParamsSchema,
+                body: disbursementRejectionBodySchema,
+                response: {
+                    200: applicationItemResponseSchema,
+                    400: errorResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    409: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => ({
+            application: await PersonalLoanApplicationRepository.rejectDisbursement(
+                request.params.id,
+                request.body.note,
+                request.session.userId!,
+            ),
+        }),
+    );
+
+    typedApp.post<{ Params: { id: string }; Body: PersonalLoanDisbursementBody }>(
+        "/personal-loan-applications/:id/disburse",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "Approve and disburse a personal loan",
+                description:
+                    "Only Pending Disbursement applications can be disbursed. Creates the account and cent-exact installment schedule and atomically records the approval. Repeated requests for an already Disbursed application return its existing account.",
+                params: applicationParamsSchema,
+                body: disbursementBodySchema,
+                response: {
+                    200: accountDetailResponseSchema,
+                    400: errorResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    409: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => ({
+            account: await PersonalLoanAccountRepository.createFromApprovedApplication(
+                request.params.id,
+                request.body,
+                request.session.userId!,
+            ),
+        }),
+    );
+
+    typedApp.get(
+        "/personal-loan-accounts",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List personal loan accounts",
+                description: "Lists persisted accounts with balances calculated from their installment and repayment rows.",
+                response: {
+                    200: accountListResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async () => ({ data: await PersonalLoanAccountRepository.findAll() }),
+    );
+
+    typedApp.get<{ Querystring: PersonalLoanCollectionQuerystring }>(
+        "/personal-loan-collections",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List personal loan installments for collection",
+                description:
+                    "Returns persisted personal-loan installments with date, status, branch and pagination filters and totals for the full filtered result.",
+                querystring: collectionQuerySchema,
+                response: {
+                    200: collectionInstallmentsResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => {
+            const query: PersonalLoanCollectionQuery = {
+                fromDate: request.query.from_date,
+                toDate: request.query.to_date,
+                status: request.query.status ?? "all",
+                page: request.query.page ?? 1,
+                limit: request.query.limit ?? 50,
+            };
+            const result = await PersonalLoanAccountRepository.findCollectionInstallments(query);
+            return { ...result, page: query.page, limit: query.limit };
+        },
+    );
+
+    typedApp.get<{ Querystring: { from_date?: string; to_date?: string; page?: number; limit?: number } }>(
+        "/personal-loan-repayments",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List recorded personal loan repayments",
+                description:
+                    "Returns persisted repayment transactions with date filters and pagination. Receipt and payment status match the transaction ledger; no separate verification workflow is implied.",
+                querystring: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                        from_date: { type: "string", format: "date" },
+                        to_date: { type: "string", format: "date" },
+                        page: { type: "integer", minimum: 1, default: 1 },
+                        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+                    },
+                },
+                response: {
+                    200: collectionRepaymentsResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => {
+            const page = request.query.page ?? 1;
+            const limit = request.query.limit ?? 50;
+            const result = await PersonalLoanAccountRepository.findRepayments({
+                fromDate: request.query.from_date,
+                toDate: request.query.to_date,
+                page,
+                limit,
+            });
+            return { ...result, page, limit };
+        },
+    );
+
+    typedApp.get(
+        "/personal-loan-accounts/overdue",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List overdue personal loan accounts",
+                description: "Returns accounts with unpaid installments past their due date, with overdue amounts derived from schedule rows.",
+                response: {
+                    200: overdueListResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async () => ({
+            data: await PersonalLoanAccountRepository.findOverdue(),
+        }),
+    );
+
+    typedApp.get<{ Params: { id: string } }>(
+        "/personal-loan-accounts/:id",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "Get a personal loan account",
+                description: "Returns the persisted installment schedule and newest-first repayment ledger for an account number.",
+                params: accountParamsSchema,
+                response: {
+                    200: accountDetailResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                },
+            },
+        },
+        async (request, reply) => {
+            const account = await PersonalLoanAccountRepository.findById(request.params.id);
+            if (!account) {
+                return reply.status(404).send({
+                    statusCode: 404,
+                    code: "NOT_FOUND",
+                    error: "Not Found",
+                    message: "Personal loan account not found",
+                });
+            }
+            return { account };
+        },
+    );
+
+    typedApp.post<{ Params: { id: string }; Body: PersonalLoanRepaymentBody }>(
+        "/personal-loan-accounts/:id/repayments",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "Record a personal loan repayment",
+                description: "Allocates the exact payment to the oldest outstanding installments and stores the payment and receiving-user audit data atomically.",
+                params: accountParamsSchema,
+                body: repaymentBodySchema,
+                response: {
+                    200: accountDetailResponseSchema,
+                    400: errorResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                    404: errorResponseSchema,
+                    409: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => ({
+            account: await PersonalLoanAccountRepository.recordRepayment(
+                request.params.id,
+                request.body,
+                request.session.userId!,
+            ),
+        }),
+    );
+
+    await personalLoanAgentRoutes(app);
+}

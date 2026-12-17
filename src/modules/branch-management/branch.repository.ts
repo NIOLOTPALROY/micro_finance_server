@@ -66,17 +66,11 @@ export class BranchRepository {
     try {
       await client.query("BEGIN");
       await lockBranches(client);
-      if (input.is_default) {
-        await client.query(
-          "UPDATE branches SET is_default = FALSE WHERE is_default = TRUE",
-        );
-      }
-
       const result = await client.query<{ id: string }>(
         `INSERT INTO branches (code, name, is_default)
-         VALUES ($1, $2, $3)
+         VALUES ($1, $2, FALSE)
          RETURNING id`,
-        [input.code.trim().toUpperCase(), input.name.trim(), input.is_default ?? false],
+        [input.code.trim().toUpperCase(), input.name.trim()],
       );
       const id = result.rows[0]?.id;
       if (!id) {
@@ -122,8 +116,8 @@ export class BranchRepository {
     try {
       await client.query("BEGIN");
       await lockBranches(client);
-      const current = await client.query<Pick<Branch, "is_default" | "is_active">>(
-        "SELECT is_default, is_active FROM branches WHERE id = $1 FOR UPDATE",
+      const current = await client.query<Pick<Branch, "code" | "name" | "is_default" | "is_active">>(
+        "SELECT code, name, is_default, is_active FROM branches WHERE id = $1 FOR UPDATE",
         [id],
       );
       const existing = current.rows[0];
@@ -132,33 +126,18 @@ export class BranchRepository {
         return undefined;
       }
 
-      if (input.is_default === false && existing.is_default) {
-        throw new BranchManagementError(
-          "The default branch cannot be unset; set another branch as default",
-          409,
-        );
-      }
       if (input.is_active === false && existing.is_default) {
         throw new BranchManagementError(
-          "The default branch cannot be deactivated; set another branch as default first",
+          "The Microfinance root branch cannot be deactivated",
           409,
         );
       }
-      if (
-        input.is_default === true &&
-        (input.is_active === false ||
-          (!existing.is_active && input.is_active !== true))
-      ) {
+      if (existing.is_default &&
+        ((input.code !== undefined && input.code.trim().toUpperCase() !== "MAIN") ||
+          (input.name !== undefined && input.name.trim() !== "Microfinance"))) {
         throw new BranchManagementError(
-          "An inactive branch must be reactivated before it can become the default",
+          "The Microfinance root branch code and name cannot be changed",
           409,
-        );
-      }
-
-      if (input.is_default === true) {
-        await client.query(
-          "UPDATE branches SET is_default = FALSE WHERE is_default = TRUE AND id <> $1",
-          [id],
         );
       }
 
@@ -171,10 +150,6 @@ export class BranchRepository {
       if (input.name !== undefined) {
         values.push(input.name.trim());
         assignments.push(`name = $${values.length}`);
-      }
-      if (input.is_default !== undefined) {
-        values.push(input.is_default);
-        assignments.push(`is_default = $${values.length}`);
       }
       if (input.is_active !== undefined) {
         values.push(input.is_active);
@@ -216,7 +191,7 @@ export class BranchRepository {
       }
       if (existing.is_default) {
         throw new BranchManagementError(
-          "The default branch cannot be deactivated; set another branch as default first",
+          "The Microfinance root branch cannot be deactivated",
           409,
         );
       }

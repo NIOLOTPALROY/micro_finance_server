@@ -11,7 +11,9 @@ RUN npm run build
 
 FROM node:24-alpine AS runtime
 
+ARG APP_COMMIT=unknown
 ENV NODE_ENV=production
+ENV APP_COMMIT=$APP_COMMIT
 WORKDIR /app
 
 COPY package.json package-lock.json ./

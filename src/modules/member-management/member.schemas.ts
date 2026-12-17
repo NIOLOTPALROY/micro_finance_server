@@ -93,6 +93,10 @@ export const memberProperties = {
   },
   registration_status: { type: "string", enum: REGISTRATION_STATUSES },
   branch_id: { type: "string", format: "uuid" },
+  registered_by_employee_id: {
+    anyOf: [{ type: "string", format: "uuid" }, { type: "null" }],
+    description: "Active employee selected as the member registration agent.",
+  },
   member_category: nullableString(100),
   member_status: { type: "string", enum: REGISTRATION_STATUSES },
 
@@ -135,8 +139,16 @@ export const memberProperties = {
       "KYC and identity verification section. Stored in member_kyc.",
   },
   identity_proof_number: nullableString(512),
+  nrlm_id: {
+    ...nullableString(512),
+    description:
+      "National rural livelihoods mission ID. Stored encrypted with other sensitive member data.",
+  },
   address_proof_type: nullableString(100),
   address_proof_reference: nullableString(512),
+  signature_reference: nullableString(512),
+  address_proof_file_reference: nullableString(512),
+  id_proof_reference: nullableString(512),
   pan: nullableString(100),
   voter_id: nullableString(100),
   kyc_document_references: {
@@ -252,6 +264,82 @@ export const memberListQuerySchema = {
   },
 } as const;
 
+export const memberSearchBodySchema = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    page: { type: "integer", minimum: 1, default: 1 },
+    limit: { type: "integer", minimum: 1, maximum: 50, default: 12 },
+    q: {
+      type: "string",
+      maxLength: 100,
+      description: "Search member number, ID, name, or phone number.",
+    },
+  },
+} as const;
+
+export const memberSearchResponseSchema = {
+  type: "object",
+  required: ["data", "page", "limit", "total", "total_pages"],
+  properties: {
+    data: {
+      type: "array",
+      items: {
+        type: "object",
+        required: [
+          "id",
+          "member_number",
+          "first_name",
+          "last_name",
+          "mobile_number",
+          "status",
+          "branch_name",
+          "registered_by_employee_name",
+          "registered_by_employee_number",
+        ],
+        properties: {
+          id: { type: "string", format: "uuid" },
+          member_number: { type: "string" },
+          first_name: { type: "string" },
+          last_name: { type: "string" },
+          mobile_number: { type: "string" },
+          registration_date: { anyOf: [{ type: "string" }, { type: "null" }] },
+          status: { type: "string" },
+          branch_name: { type: "string" },
+          registered_by_employee_name: { anyOf: [{ type: "string" }, { type: "null" }] },
+          registered_by_employee_number: { anyOf: [{ type: "string" }, { type: "null" }] },
+        },
+      },
+    },
+    page: { type: "integer" },
+    limit: { type: "integer" },
+    total: { type: "integer" },
+    total_pages: { type: "integer" },
+  },
+} as const;
+
+export const memberListResponseSchema = memberSearchResponseSchema;
+
+export const memberRegistrationAgentsResponseSchema = {
+  type: "object",
+  required: ["data"],
+  properties: {
+    data: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "employee_number", "first_name", "last_name"],
+        properties: {
+          id: { type: "string", format: "uuid" },
+          employee_number: { type: "string" },
+          first_name: { type: "string" },
+          last_name: { type: "string" },
+        },
+      },
+    },
+  },
+} as const;
+
 export const memberFileUploadBodySchema = {
   type: "object",
   additionalProperties: false,
@@ -301,6 +389,10 @@ export const memberFileDownloadQuerySchema = {
       minLength: 1,
       maxLength: 512,
       description: "S3 object key already associated with this member.",
+    },
+    inline: {
+      type: "boolean",
+      description: "Return an inline preview URL for supported image and PDF files.",
     },
   },
 } as const;

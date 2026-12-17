@@ -20,7 +20,9 @@ describe('Health Check', () => {
     const res = await request(app.server).get('/api/health');
 
     expect(res.status).toBe(200);
-    expect(res.body).toHaveProperty('status', 'ok');
+    expect(res.body).toHaveProperty('server', 'ok');
+    expect(res.body).toHaveProperty('revision');
     expect(res.body).toHaveProperty('timestamp');
+    expect(res.body).toHaveProperty('database');
   });
 });

@@ -8,9 +8,12 @@ import {
   type EncryptedMemberData,
   type SensitiveMemberData,
 } from "./member-sensitive-data";
+import { deleteMemberFiles } from "./member-file-storage";
 import type {
   CreateMemberInput,
   Member,
+  MemberRegistrationAgent,
+  MemberSearchResult,
   UpdateMemberInput,
 } from "./member.types";
 
@@ -33,6 +36,9 @@ interface MemberSectionDefinition {
 interface MemberDatabaseRow extends QueryResultRow {
   id: string;
   branch_name: string;
+  registered_by_employee_id: string | null;
+  registered_by_employee_name: string | null;
+  registered_by_employee_number: string | null;
   personal_data: Record<string, unknown> | null;
   address_data: Record<string, unknown> | null;
   financial_data: Record<string, unknown> | null;
@@ -58,6 +64,7 @@ const memberColumns: ReadonlyArray<
   ["registration_date", "registration_date"],
   ["registration_status", "registration_status"],
   ["branch_id", "branch_id"],
+  ["registered_by_employee_id", "registered_by_employee_id"],
   ["member_status", "member_status"],
 ];
 
@@ -116,6 +123,9 @@ const sections: Record<MemberSection, MemberSectionDefinition> = {
     columns: [
       ["identity_proof_type", "identity_proof_type"],
       ["address_proof_type", "address_proof_type"],
+      ["signature_reference", "signature_reference"],
+      ["address_proof_file_reference", "address_proof_file_reference"],
+      ["id_proof_reference", "id_proof_reference"],
       ["kyc_document_references", "kyc_document_references"],
       ["kyc_status", "kyc_status"],
       ["kyc_verified_at", "kyc_verified_at"],
@@ -344,9 +354,14 @@ async function toMember(row: MemberDatabaseRow): Promise<Member> {
     ...assignment_data,
     ...verification_data,
     ...approval_data,
+    address_proof_file_reference:
+      kyc_data?.address_proof_file_reference ??
+      sensitive.address_proof_reference ??
+      null,
     identity_proof_number_masked: maskSensitiveValue(
       sensitive.identity_proof_number,
     ),
+    nrlm_id_masked: maskSensitiveValue(sensitive.nrlm_id),
     address_proof_reference_masked: maskSensitiveValue(
       sensitive.address_proof_reference,
     ),
@@ -369,6 +384,10 @@ async function selectMember(
     `SELECT m.id, m.created_by, m.updated_by, m.created_at, m.updated_at,
             m.member_number, m.registration_date, m.registration_status,
             m.branch_id, m.member_status, b.name AS branch_name,
+            m.registered_by_employee_id,
+            NULLIF(CONCAT_WS(' ', agent_profile.first_name, agent_profile.last_name), '')
+              AS registered_by_employee_name,
+            agent_profile.employee_number AS registered_by_employee_number,
             to_jsonb(p) - 'user_id' AS personal_data,
             to_jsonb(a) - 'user_id' AS address_data,
             to_jsonb(f) - 'user_id' AS financial_data,
@@ -381,6 +400,10 @@ async function selectMember(
             s.nonce, s.ciphertext, s.auth_tag
      FROM users AS m
      JOIN branches AS b ON b.id = m.branch_id
+     LEFT JOIN users AS agent
+       ON agent.id = m.registered_by_employee_id AND agent.role = 'employee'
+     LEFT JOIN employee_profiles AS agent_profile
+       ON agent_profile.employee_id = agent.id
      LEFT JOIN member_personal_information AS p ON p.user_id = m.id
      LEFT JOIN member_addresses AS a ON a.user_id = m.id
      LEFT JOIN member_financials AS f ON f.user_id = m.id
@@ -398,6 +421,60 @@ async function selectMember(
   return row ? toMember(row) : undefined;
 }
 
+function memberFileKeys(member: Member): string[] {
+  return [
+    member.photograph_reference,
+    member.signature_reference,
+    member.address_proof_file_reference,
+    member.id_proof_reference,
+    member.bank_document_reference,
+    ...(member.kyc_document_references ?? []),
+  ].filter((key): key is string => Boolean(key)).filter(
+    (key, index, keys) => keys.indexOf(key) === index,
+  );
+}
+
+async function findUnreferencedMemberFiles(
+  client: PoolClient,
+  candidates: string[],
+): Promise<string[]> {
+  if (!candidates.length) {
+    return [];
+  }
+
+  const result = await client.query<{ file_key: string }>(
+    `SELECT DISTINCT file_key
+     FROM (
+       SELECT photograph_reference AS file_key
+       FROM member_personal_information
+       WHERE photograph_reference = ANY($1::text[])
+       UNION ALL
+       SELECT signature_reference
+       FROM member_kyc
+       WHERE signature_reference = ANY($1::text[])
+       UNION ALL
+       SELECT address_proof_file_reference
+       FROM member_kyc
+       WHERE address_proof_file_reference = ANY($1::text[])
+       UNION ALL
+       SELECT id_proof_reference
+       FROM member_kyc
+       WHERE id_proof_reference = ANY($1::text[])
+       UNION ALL
+       SELECT bank_document_reference
+       FROM member_bank_accounts
+       WHERE bank_document_reference = ANY($1::text[])
+       UNION ALL
+       SELECT jsonb_array_elements_text(kyc_document_references)
+       FROM member_kyc
+     ) AS file_references
+     WHERE file_key = ANY($1::text[])`,
+    [candidates],
+  );
+  const referenced = new Set(result.rows.map(({ file_key }) => file_key));
+  return candidates.filter((key) => !referenced.has(key));
+}
+
 async function rollbackAndRethrow(
   client: PoolClient,
   error: unknown,
@@ -411,6 +488,24 @@ async function rollbackAndRethrow(
     );
   }
   throw error;
+}
+
+function isForeignKeyViolation(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "23503"
+  );
+}
+
+export class MemberDeletionConflictError extends Error {
+  readonly statusCode = 409;
+
+  constructor() {
+    super("Member has linked records that prevent permanent deletion");
+    this.name = "MemberDeletionConflictError";
+  }
 }
 
 function sectionMetadata(
@@ -562,6 +657,67 @@ async function upsertSection(
   );
 }
 
+async function insertMemberWithSections(
+  client: PoolClient,
+  userColumns: string[],
+  userValues: unknown[],
+  input: CreateMemberInput,
+  actorId: string,
+): Promise<string> {
+  const values = [...userValues];
+  const userPlaceholders = values.map((_, index) => `$${index + 1}`);
+  const ctes = [
+    `new_member AS (
+      INSERT INTO users (${userColumns.join(", ")})
+      VALUES (${userPlaceholders.join(", ")})
+      RETURNING id
+    )`,
+  ];
+
+  for (const section of Object.keys(sections) as MemberSection[]) {
+    const definition = sections[section];
+    const fields = definition.columns.filter(([key]) => isProvided(input, key));
+    const metadata = sectionMetadata(section, input, actorId, true);
+    const columns = ["user_id"];
+    const expressions = ["id"];
+
+    for (const [key, column] of fields) {
+      values.push(normalizeValue(key, inputValue(input, key)));
+      columns.push(column);
+      expressions.push(`$${values.length}`);
+    }
+
+    for (const [column, value] of Object.entries(metadata.values)) {
+      columns.push(column);
+      values.push(value);
+      expressions.push(`$${values.length}`);
+    }
+    for (const column of metadata.now) {
+      columns.push(column);
+      expressions.push("NOW()");
+    }
+
+    ctes.push(
+      `insert_${section} AS (
+        INSERT INTO ${definition.table} (${columns.join(", ")})
+        SELECT ${expressions.join(", ")} FROM new_member
+        RETURNING user_id
+      )`,
+    );
+  }
+
+  const result = await client.query<{ id: string }>(
+    `WITH ${ctes.join(",\n")}
+     SELECT id FROM new_member`,
+    values,
+  );
+  const userId = result.rows[0]?.id;
+  if (!userId) {
+    throw new Error("Member user insert did not return an ID");
+  }
+  return userId;
+}
+
 async function getDefaultBranchId(
   client: PoolClient,
   branchId?: string,
@@ -589,6 +745,29 @@ async function getDefaultBranchId(
   return id;
 }
 
+async function findActiveRegistrationAgent(
+  client: PoolClient,
+  employeeId: string,
+): Promise<string | null> {
+  const result = await client.query<{ id: string }>(
+    `SELECT u.id
+     FROM users AS u
+     JOIN employee_profiles AS p ON p.employee_id = u.id
+     WHERE u.id = $1 AND u.role = 'employee'
+       AND COALESCE(u.employee_status, 'inactive') = 'active'
+     FOR SHARE OF u`,
+    [employeeId],
+  );
+  return result.rows[0]?.id ?? null;
+}
+
+function invalidRegistrationAgentError(): Error & { statusCode: number } {
+  return Object.assign(
+    new Error("Select an active employee as the registration agent"),
+    { statusCode: 400 },
+  );
+}
+
 export class MemberRepository {
   static async create(
     input: CreateMemberInput,
@@ -598,8 +777,17 @@ export class MemberRepository {
     try {
       await client.query("BEGIN");
       const branchId = await getDefaultBranchId(client, input.branch_id);
+      const requestedAgentId = input.registered_by_employee_id ?? actorId;
+      const requestedAgent = await findActiveRegistrationAgent(client, requestedAgentId);
+      if (input.registered_by_employee_id && !requestedAgent) {
+        throw invalidRegistrationAgentError();
+      }
+      const memberInput: CreateMemberInput = {
+        ...input,
+        registered_by_employee_id: requestedAgent,
+      };
       const columns = memberColumns.filter(
-        ([key]) => key !== "branch_id" && isProvided(input, key),
+        ([key]) => key !== "branch_id" && isProvided(memberInput, key),
       );
       const names = [
         "name",
@@ -612,33 +800,18 @@ export class MemberRepository {
       const values = [
         `${input.first_name.trim()} ${input.last_name.trim()}`,
         "member",
-        ...columns.map(([key]) => normalizeValue(key, input[key])),
+        ...columns.map(([key]) => normalizeValue(key, memberInput[key])),
         branchId,
         actorId,
         actorId,
       ];
-      const placeholders = values.map((_, index) => `$${index + 1}`);
-      const insert = await client.query<{ id: string }>(
-        `INSERT INTO users (${names.join(", ")})
-         VALUES (${placeholders.join(", ")})
-         RETURNING id`,
+      const userId = await insertMemberWithSections(
+        client,
+        names,
         values,
+        input,
+        actorId,
       );
-      const userId = insert.rows[0]?.id;
-      if (!userId) {
-        throw new Error("Member user insert did not return an ID");
-      }
-
-      for (const section of Object.keys(sections) as MemberSection[]) {
-        await upsertSection(
-          client,
-          section,
-          userId,
-          input,
-          actorId,
-          true,
-        );
-      }
 
       await saveSensitiveData(
         client,
@@ -671,48 +844,93 @@ export class MemberRepository {
   static async findPage(
     page: number,
     limit: number,
-  ): Promise<{ members: Member[]; total: number }> {
+  ): Promise<{ members: MemberSearchResult[]; total: number }> {
+    return MemberRepository.searchPage(page, limit, "");
+  }
+
+  static async listRegistrationAgents(): Promise<MemberRegistrationAgent[]> {
+    const result = await pool.query<MemberRegistrationAgent>(
+      `SELECT p.employee_id AS id, p.employee_number, p.first_name, p.last_name
+       FROM employee_profiles AS p
+       JOIN users AS u ON u.id = p.employee_id
+       WHERE u.role = 'employee'
+         AND COALESCE(u.employee_status, 'inactive') = 'active'
+       ORDER BY p.first_name, p.last_name, p.employee_number`,
+    );
+    return result.rows;
+  }
+
+  static async searchPage(
+    page: number,
+    limit: number,
+    query: string,
+  ): Promise<{ members: MemberSearchResult[]; total: number }> {
     const offset = (page - 1) * limit;
     const [membersResult, countResult] = await Promise.all([
-      pool.query<MemberDatabaseRow>(
-        `SELECT m.id, m.created_by, m.updated_by,
-                m.created_at, m.updated_at, m.member_number,
-                m.registration_date, m.registration_status, m.branch_id,
-                m.member_status, b.name AS branch_name,
-                to_jsonb(p) - 'user_id' AS personal_data,
-                to_jsonb(a) - 'user_id' AS address_data,
-                to_jsonb(f) - 'user_id' AS financial_data,
-                to_jsonb(k) - 'user_id' AS kyc_data,
-                to_jsonb(n) - 'user_id' AS nominee_data,
-                to_jsonb(ba) - 'user_id' AS bank_data,
-                to_jsonb(ass) - 'user_id' AS assignment_data,
-                to_jsonb(v) - 'user_id' AS verification_data,
-                to_jsonb(ap) - 'user_id' AS approval_data,
-                s.nonce, s.ciphertext, s.auth_tag
+      pool.query<MemberSearchResult>(
+        `SELECT m.id, m.member_number,
+                COALESCE(p.first_name, '') AS first_name,
+                COALESCE(p.last_name, '') AS last_name,
+                COALESCE(p.mobile_number, '') AS mobile_number,
+                m.registration_date,
+                COALESCE(m.registration_status, m.member_status, 'draft') AS status,
+                b.name AS branch_name,
+                NULLIF(CONCAT_WS(' ', agent_profile.first_name, agent_profile.last_name), '')
+                  AS registered_by_employee_name,
+                agent_profile.employee_number AS registered_by_employee_number
          FROM users AS m
          JOIN branches AS b ON b.id = m.branch_id
          LEFT JOIN member_personal_information AS p ON p.user_id = m.id
-         LEFT JOIN member_addresses AS a ON a.user_id = m.id
-         LEFT JOIN member_financials AS f ON f.user_id = m.id
-         LEFT JOIN member_kyc AS k ON k.user_id = m.id
-         LEFT JOIN member_nominees AS n ON n.user_id = m.id
-         LEFT JOIN member_bank_accounts AS ba ON ba.user_id = m.id
-         LEFT JOIN member_assignments AS ass ON ass.user_id = m.id
-         LEFT JOIN member_verification_consents AS v ON v.user_id = m.id
-         LEFT JOIN member_approvals AS ap ON ap.user_id = m.id
-         LEFT JOIN member_sensitive_data AS s ON s.user_id = m.id
+         LEFT JOIN users AS agent
+           ON agent.id = m.registered_by_employee_id AND agent.role = 'employee'
+         LEFT JOIN employee_profiles AS agent_profile
+           ON agent_profile.employee_id = agent.id
          WHERE m.role = 'member' AND m.member_number IS NOT NULL
+           AND (
+             $3 = '' OR
+             strpos(lower(m.member_number), lower($3)) > 0 OR
+             strpos(lower(m.id::text), lower($3)) > 0 OR
+             strpos(lower(COALESCE(p.first_name, '')), lower($3)) > 0 OR
+             strpos(lower(COALESCE(p.last_name, '')), lower($3)) > 0 OR
+             strpos(lower(concat_ws(' ', p.first_name, p.last_name)), lower($3)) > 0 OR
+             (
+               length(regexp_replace($3, '[^0-9]', '', 'g')) >= 3 AND
+               strpos(
+                 regexp_replace(COALESCE(p.mobile_number, ''), '[^0-9]', '', 'g'),
+                 regexp_replace($3, '[^0-9]', '', 'g')
+               ) > 0
+             )
+           )
          ORDER BY m.created_at DESC, m.id DESC
          LIMIT $1 OFFSET $2`,
-        [limit, offset],
+        [limit, offset, query.trim()],
       ),
       pool.query<{ count: string }>(
-        "SELECT COUNT(*) FROM users WHERE role = 'member' AND member_number IS NOT NULL",
+        `SELECT COUNT(*)
+         FROM users AS m
+         LEFT JOIN member_personal_information AS p ON p.user_id = m.id
+         WHERE m.role = 'member' AND m.member_number IS NOT NULL
+           AND (
+             $1 = '' OR
+             strpos(lower(m.member_number), lower($1)) > 0 OR
+             strpos(lower(m.id::text), lower($1)) > 0 OR
+             strpos(lower(COALESCE(p.first_name, '')), lower($1)) > 0 OR
+             strpos(lower(COALESCE(p.last_name, '')), lower($1)) > 0 OR
+             strpos(lower(concat_ws(' ', p.first_name, p.last_name)), lower($1)) > 0 OR
+             (
+               length(regexp_replace($1, '[^0-9]', '', 'g')) >= 3 AND
+               strpos(
+                 regexp_replace(COALESCE(p.mobile_number, ''), '[^0-9]', '', 'g'),
+                 regexp_replace($1, '[^0-9]', '', 'g')
+               ) > 0
+             )
+           )`,
+        [query.trim()],
       ),
     ]);
 
     return {
-      members: await Promise.all(membersResult.rows.map(toMember)),
+      members: membersResult.rows,
       total: Number(countResult.rows[0]?.count ?? 0),
     };
   }
@@ -725,14 +943,41 @@ export class MemberRepository {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const updateInput: UpdateMemberInput = { ...input };
+      if (input.registered_by_employee_id) {
+        const activeAgent = await findActiveRegistrationAgent(
+          client,
+          input.registered_by_employee_id,
+        );
+        if (!activeAgent) throw invalidRegistrationAgentError();
+        updateInput.registered_by_employee_id = activeAgent;
+      }
+      const locked = await client.query<{ id: string }>(
+        `SELECT id
+         FROM users
+         WHERE id = $1 AND role = 'member' AND member_number IS NOT NULL
+         FOR UPDATE`,
+        [id],
+      );
+      if (!locked.rows[0]) {
+        await client.query("ROLLBACK");
+        return undefined;
+      }
+
+      const previousMember = await selectMember(client, id);
+      if (!previousMember) {
+        await client.query("ROLLBACK");
+        return undefined;
+      }
+
       const columns = memberColumns.filter(
-        ([key]) => key !== "branch_id" && isProvided(input, key),
+        ([key]) => key !== "branch_id" && isProvided(updateInput, key),
       );
       const values: unknown[] = [actorId];
       const assignments = ["updated_by = $1", "updated_at = NOW()"];
 
       for (const [key, column] of columns) {
-        values.push(normalizeValue(key, input[key]));
+        values.push(normalizeValue(key, updateInput[key]));
         const parameter = `$${values.length}`;
         assignments.push(`${column} = ${parameter}`);
       }
@@ -783,6 +1028,14 @@ export class MemberRepository {
         throw new Error("Updated member could not be loaded");
       }
 
+      const previousFiles = new Set(memberFileKeys(previousMember));
+      const currentFiles = new Set(memberFileKeys(member));
+      const replacedFiles = await findUnreferencedMemberFiles(
+        client,
+        [...previousFiles].filter((key) => !currentFiles.has(key)),
+      );
+      await deleteMemberFiles(replacedFiles);
+
       await client.query("COMMIT");
       return member;
     } catch (error) {
@@ -792,19 +1045,72 @@ export class MemberRepository {
     }
   }
 
-  static async deactivate(id: string, actorId: string): Promise<boolean> {
-    const result = await pool.query(
-      `UPDATE users
-       SET member_status = 'inactive',
-           registration_status = 'inactive',
-           updated_by = $2,
-           updated_at = NOW()
-       WHERE id = $1
-         AND role = 'member'
-         AND member_number IS NOT NULL
-       RETURNING id`,
-      [id, actorId],
-    );
-    return result.rowCount === 1;
+  static async deletePermanently(id: string): Promise<boolean> {
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const locked = await client.query<{ id: string }>(
+        `SELECT id
+         FROM users
+         WHERE id = $1 AND role = 'member' AND member_number IS NOT NULL
+         FOR UPDATE`,
+        [id],
+      );
+      if (!locked.rows[0]) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      const member = await selectMember(client, id);
+      if (!member) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      const creditChecksTable = await client.query<{ table_exists: boolean }>(
+        "SELECT to_regclass('public.member_credit_bureau_checks') IS NOT NULL AS table_exists",
+      );
+      if (creditChecksTable.rows[0]?.table_exists) {
+        await client.query(
+          "DELETE FROM member_credit_bureau_checks WHERE member_id = $1",
+          [id],
+        );
+      }
+
+      const deleted = await client.query<{ id: string }>(
+        `DELETE FROM users
+         WHERE id = $1 AND role = 'member' AND member_number IS NOT NULL
+         RETURNING id`,
+        [id],
+      );
+      if (!deleted.rows[0]) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+
+      const filesToDelete = await findUnreferencedMemberFiles(
+        client,
+        memberFileKeys(member),
+      );
+      await deleteMemberFiles(filesToDelete);
+
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      if (isForeignKeyViolation(error)) {
+        try {
+          await client.query("ROLLBACK");
+        } catch (rollbackError) {
+          throw new AggregateError(
+            [error, rollbackError],
+            "Member deletion failed and rollback also failed",
+          );
+        }
+        throw new MemberDeletionConflictError();
+      }
+      return rollbackAndRethrow(client, error);
+    } finally {
+      client.release();
+    }
   }
 }

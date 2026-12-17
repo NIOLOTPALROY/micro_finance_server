@@ -36,12 +36,12 @@ describe("Member assessment credit bureau checks", () => {
 
   beforeAll(async () => {
     app = await buildApp();
-    app.post("/api/__tests__/admin-session", async (req, reply) => {
+    app.post("/__tests__/admin-session", async (req, reply) => {
       req.session.userId = actorId;
       req.session.role = "admin";
       return reply.send({ message: "Test session created" });
     });
-    app.post("/api/__tests__/member-session", async (req, reply) => {
+    app.post("/__tests__/member-session", async (req, reply) => {
       req.session.userId = memberId;
       req.session.role = "member";
       return reply.send({ message: "Test session created" });
@@ -102,7 +102,7 @@ describe("Member assessment credit bureau checks", () => {
     expect(unauthenticated.status).toBe(401);
 
     const session = await request(app.server)
-      .post("/api/__tests__/member-session")
+      .post("/__tests__/member-session")
       .send();
     const denied = await request(app.server)
       .post(`/api/members/${memberId}/credit-checks`)
@@ -117,7 +117,7 @@ describe("Member assessment credit bureau checks", () => {
       .mockResolvedValue(unavailableCheck);
     try {
       const session = await request(app.server)
-        .post("/api/__tests__/admin-session")
+        .post("/__tests__/admin-session")
         .send();
       const response = await request(app.server)
         .post(`/api/members/${memberId}/credit-checks`)
@@ -141,7 +141,7 @@ describe("Member assessment credit bureau checks", () => {
       .mockResolvedValue([unavailableCheck]);
     try {
       const session = await request(app.server)
-        .post("/api/__tests__/admin-session")
+        .post("/__tests__/admin-session")
         .send();
       const response = await request(app.server)
         .get(`/api/members/${memberId}/credit-checks?limit=10`)

@@ -21,6 +21,33 @@ describe('Auth Functionality', () => {
     await seedDatabase(); // Seed database with admin users before tests
   });
 
+  it('documents mobile authentication endpoints and the session cookie in Swagger', () => {
+    const specification = app.swagger();
+    expect(specification.tags).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'Mobile app authentication' }),
+        expect.objectContaining({ name: 'Mobile loan agent' }),
+      ]),
+    );
+    expect(JSON.stringify(specification)).toContain(
+      '"sessionCookie":{"type":"apiKey","in":"cookie","name":"sessionId"',
+    );
+    expect(specification.paths?.['/api/auth/login']?.post?.tags).toContain(
+      'Mobile app authentication',
+    );
+    expect(
+      JSON.stringify(
+        specification.paths?.['/api/auth/login']?.post?.responses?.[200],
+      ),
+    ).toContain('Set-Cookie');
+    expect(specification.paths?.['/api/auth/me']?.get?.security).toContainEqual({
+      sessionCookie: [],
+    });
+    expect(specification.paths?.['/api/auth/logout']?.post?.tags).toContain(
+      'Mobile app authentication',
+    );
+  });
+
   it('should allow an admin to log in', async () => {
     const adminUsers = [
       { email: 'admin1@example.com', password: 'password123' },
@@ -146,6 +173,9 @@ describe('Auth Functionality', () => {
 
     const loginRes = await request(app.server).post('/api/auth/login').send(admin);
     const cookie = getSessionCookie(loginRes);
+
+    expect(cookie).toMatch(/;\s*SameSite=Lax(?:;|$)/i);
+    expect(cookie).not.toMatch(/;\s*Secure(?:;|$)/i);
 
     const meRes = await request(app.server)
       .get('/api/auth/me')

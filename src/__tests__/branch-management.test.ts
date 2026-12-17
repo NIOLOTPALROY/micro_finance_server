@@ -30,12 +30,12 @@ describe("Branch management", () => {
 
   beforeAll(async () => {
     app = await buildApp();
-    app.post("/api/__tests__/admin-session", async (req, reply) => {
+    app.post("/__tests__/admin-session", async (req, reply) => {
       req.session.userId = "00000000-0000-4000-8000-000000000001";
       req.session.role = "admin";
       return reply.send({ message: "Test session created" });
     });
-    app.post("/api/__tests__/member-session", async (req, reply) => {
+    app.post("/__tests__/member-session", async (req, reply) => {
       req.session.userId = "00000000-0000-4000-8000-000000000002";
       req.session.role = "member";
       return reply.send({ message: "Test session created" });
@@ -60,11 +60,26 @@ describe("Branch management", () => {
     expect(specification.paths?.["/api/branches"]?.get?.summary).toBe(
       "List branches",
     );
+    expect(specification.paths?.["/api/branches/{id}"]?.get?.summary).toBe(
+      "Get a branch",
+    );
     expect(specification.paths?.["/api/branches/{id}"]?.patch?.summary).toBe(
       "Update a branch",
     );
-    expect(specification.paths?.["/api/branches/{id}"]?.delete?.description).toContain(
-      "default branch must be moved first",
+    expect(
+      specification.paths?.["/api/branches/{id}"]?.delete?.description,
+    ).toContain("permanent Microfinance root branch cannot be deactivated");
+    expect(
+      specification.paths?.["/api/branches/{id}"]?.delete?.summary,
+    ).toBe("Delete (deactivate) a branch");
+    expect(
+      specification.paths?.["/api/branches/{id}"]?.delete?.description,
+    ).toContain("Existing member, employee, and historical record references are retained");
+    expect(specification.paths?.["/api/branches"]?.get?.responses).toHaveProperty(
+      "401",
+    );
+    expect(specification.paths?.["/api/branches"]?.get?.responses).toHaveProperty(
+      "403",
     );
   });
 
@@ -73,7 +88,7 @@ describe("Branch management", () => {
     expect(unauthenticated.status).toBe(401);
 
     const session = await request(app.server)
-      .post("/api/__tests__/member-session")
+      .post("/__tests__/member-session")
       .send();
     const forbidden = await request(app.server)
       .get("/api/branches")
@@ -90,7 +105,7 @@ describe("Branch management", () => {
       .mockResolvedValue(true);
     try {
       const session = await request(app.server)
-        .post("/api/__tests__/admin-session")
+        .post("/__tests__/admin-session")
         .send();
       const cookie = sessionCookie(session);
       const created = await request(app.server)
@@ -119,28 +134,78 @@ describe("Branch management", () => {
     }
   });
 
+  it("does not allow clients to set or move the permanent default branch", async () => {
+    const create = vi.spyOn(BranchRepository, "create");
+    const update = vi.spyOn(BranchRepository, "update");
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const cookie = sessionCookie(session);
+
+      const createDefault = await request(app.server)
+        .post("/api/branches")
+        .set("Cookie", cookie)
+        .send({ code: "OTHER", name: "Other", is_default: true });
+      expect(createDefault.status).toBe(400);
+
+      const moveDefault = await request(app.server)
+        .patch(`/api/branches/${branch.id}`)
+        .set("Cookie", cookie)
+        .send({ is_default: true });
+      expect(moveDefault.status).toBe(400);
+      expect(create).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+      update.mockRestore();
+    }
+  });
+
   it("reports a conflict when an admin tries to deactivate the default branch", async () => {
     const deactivate = vi
       .spyOn(BranchRepository, "deactivate")
       .mockRejectedValue(
         new BranchManagementError(
-          "The default branch cannot be deactivated; set another branch as default first",
+          "The Microfinance root branch cannot be deactivated",
           409,
         ),
       );
     try {
       const session = await request(app.server)
-        .post("/api/__tests__/admin-session")
+        .post("/__tests__/admin-session")
         .send();
       const response = await request(app.server)
         .delete(`/api/branches/${branch.id}`)
         .set("Cookie", sessionCookie(session));
       expect(response.status).toBe(409);
       expect(response.body.error).toContain(
-        "default branch cannot be deactivated",
+        "Microfinance root branch cannot be deactivated",
       );
     } finally {
       deactivate.mockRestore();
+    }
+  });
+
+  it("supports reactivating a previously deactivated branch", async () => {
+    const activeBranch = { ...branch, is_active: true };
+    const update = vi
+      .spyOn(BranchRepository, "update")
+      .mockResolvedValue(activeBranch);
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/admin-session")
+        .send();
+      const response = await request(app.server)
+        .patch(`/api/branches/${branch.id}`)
+        .set("Cookie", sessionCookie(session))
+        .send({ is_active: true });
+
+      expect(response.status).toBe(200);
+      expect(response.body.branch.is_active).toBe(true);
+      expect(update).toHaveBeenCalledWith(branch.id, { is_active: true });
+    } finally {
+      update.mockRestore();
     }
   });
 });
