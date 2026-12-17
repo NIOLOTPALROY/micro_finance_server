@@ -4,6 +4,7 @@ import { authenticate, requirePermission } from "../auth/auth.middleware";
 import { pool } from "../../shared/database/pool";
 import { PersonalLoanApplicationRepository } from "./personal-loan-application.repository";
 import { PersonalLoanAccountRepository } from "./personal-loan-account.repository";
+import type { PersonalLoanCollectionQuery } from "./personal-loan-account.repository";
 import { personalLoanAgentRoutes } from "./personal-loan-agent.routes";
 import type { PersonalLoanRepaymentBody } from "./personal-loan-account.types";
 import type {
@@ -492,11 +493,115 @@ const accountParamsSchema = {
     properties: { id: { type: "string", pattern: "^PLA-[0-9]{4}-[0-9]{6,}$" } },
 } as const;
 
+const collectionQuerySchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+        from_date: { type: "string", format: "date" },
+        to_date: { type: "string", format: "date" },
+        search: { type: "string", maxLength: 200 },
+        status: { type: "string", enum: ["all", "unpaid", "overdue", "paid"], default: "all" },
+        page: { type: "integer", minimum: 1, default: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+    },
+} as const;
+
+const collectionInstallmentsResponseSchema = {
+    type: "object",
+    required: ["data", "total", "page", "limit", "summary"],
+    properties: {
+        data: {
+            type: "array",
+            items: {
+                type: "object",
+                required: [
+                    "id", "accountId", "accountNo", "memberRecordId", "memberId",
+                    "customerName", "mobileNumber", "branch", "product",
+                    "installmentNumber", "dueDate", "amount", "paidAmount",
+                    "outstanding", "status", "daysPastDue",
+                ],
+                properties: {
+                    id: { type: "string", format: "uuid" },
+                    accountId: { type: "string", format: "uuid" },
+                    accountNo: { type: "string" },
+                    memberRecordId: { type: "string", format: "uuid" },
+                    memberId: { type: "string" },
+                    customerName: { type: "string" },
+                    mobileNumber: { type: "string" },
+                    branch: { type: "string" },
+                    product: { type: "string" },
+                    installmentNumber: { type: "integer" },
+                    dueDate: { type: "string", format: "date" },
+                    amount: { type: "number" },
+                    paidAmount: { type: "number" },
+                    outstanding: { type: "number" },
+                    status: { type: "string", enum: ["Pending", "Partial", "Paid"] },
+                    daysPastDue: { type: "integer", minimum: 0 },
+                },
+            },
+        },
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        summary: {
+            type: "object",
+            required: ["scheduled", "paid", "outstanding"],
+            properties: {
+                scheduled: { type: "number" },
+                paid: { type: "number" },
+                outstanding: { type: "number" },
+            },
+        },
+    },
+} as const;
+
+const collectionRepaymentsResponseSchema = {
+    type: "object",
+    required: ["data", "total", "page", "limit", "totalAmount"],
+    properties: {
+        data: {
+            type: "array",
+            items: {
+                type: "object",
+                required: [
+                    "id", "accountNo", "memberId", "customerName", "branch",
+                    "date", "amount", "paymentMethod", "reference", "receivedBy",
+                ],
+                properties: {
+                    id: { type: "string", format: "uuid" },
+                    accountNo: { type: "string" },
+                    memberId: { type: "string" },
+                    customerName: { type: "string" },
+                    branch: { type: "string" },
+                    date: { type: "string", format: "date-time" },
+                    amount: { type: "number" },
+                    paymentMethod: { type: "string", enum: ["Cash", "Bank transfer", "UPI", "Cheque"] },
+                    reference: { type: ["string", "null"] },
+                    receivedBy: { type: "string" },
+                },
+            },
+        },
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        totalAmount: { type: "number" },
+    },
+} as const;
+
 const applicationParamsSchema = {
     type: "object",
     required: ["id"],
     properties: { id: { type: "string", pattern: "^PL-[0-9]{4}-[0-9]{6,}$" } },
 } as const;
+
+interface PersonalLoanCollectionQuerystring {
+    from_date?: string;
+    to_date?: string;
+    search?: string;
+    status?: PersonalLoanCollectionQuery["status"];
+    page?: number;
+    limit?: number;
+}
 
 export async function personalLoanApplicationRoutes(
     app: FastifyInstance,
@@ -789,6 +894,75 @@ export async function personalLoanApplicationRoutes(
             },
         },
         async () => ({ data: await PersonalLoanAccountRepository.findAll() }),
+    );
+
+    typedApp.get<{ Querystring: PersonalLoanCollectionQuerystring }>(
+        "/personal-loan-collections",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List personal loan installments for collection",
+                description:
+                    "Returns persisted personal-loan installments with date, status, branch and pagination filters and totals for the full filtered result.",
+                querystring: collectionQuerySchema,
+                response: {
+                    200: collectionInstallmentsResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => {
+            const query: PersonalLoanCollectionQuery = {
+                fromDate: request.query.from_date,
+                toDate: request.query.to_date,
+                status: request.query.status ?? "all",
+                page: request.query.page ?? 1,
+                limit: request.query.limit ?? 50,
+            };
+            const result = await PersonalLoanAccountRepository.findCollectionInstallments(query);
+            return { ...result, page: query.page, limit: query.limit };
+        },
+    );
+
+    typedApp.get<{ Querystring: { from_date?: string; to_date?: string; page?: number; limit?: number } }>(
+        "/personal-loan-repayments",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List recorded personal loan repayments",
+                description:
+                    "Returns persisted repayment transactions with date filters and pagination. Receipt and payment status match the transaction ledger; no separate verification workflow is implied.",
+                querystring: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                        from_date: { type: "string", format: "date" },
+                        to_date: { type: "string", format: "date" },
+                        page: { type: "integer", minimum: 1, default: 1 },
+                        limit: { type: "integer", minimum: 1, maximum: 200, default: 50 },
+                    },
+                },
+                response: {
+                    200: collectionRepaymentsResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => {
+            const page = request.query.page ?? 1;
+            const limit = request.query.limit ?? 50;
+            const result = await PersonalLoanAccountRepository.findRepayments({
+                fromDate: request.query.from_date,
+                toDate: request.query.to_date,
+                page,
+                limit,
+            });
+            return { ...result, page, limit };
+        },
     );
 
     typedApp.get(

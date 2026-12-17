@@ -367,6 +367,8 @@ Migrations are in `src/db/migrations/`:
     PDF templates.
 23. `023_whatsapp_notification_outbox.sql` — stores queued WhatsApp loan
     notifications and retry state.
+24. `024_personal_loan_repayment_history_index.sql` — speeds up global
+    repayment-history date queries.
 
 Run migrations with:
 

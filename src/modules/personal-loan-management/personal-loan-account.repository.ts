@@ -56,6 +56,49 @@ interface TransactionRow extends QueryResultRow {
   received_by_name: string;
 }
 
+export type PersonalLoanCollectionStatus = "all" | "unpaid" | "overdue" | "paid";
+
+export interface PersonalLoanCollectionQuery {
+  fromDate?: string;
+  toDate?: string;
+  search?: string;
+  status: PersonalLoanCollectionStatus;
+  page: number;
+  limit: number;
+}
+
+interface CollectionRow extends QueryResultRow {
+  id: string;
+  account_id: string;
+  account_number: string;
+  member_record_id: string;
+  member_number: string;
+  customer_name: string;
+  mobile_number: string;
+  branch_name: string;
+  product: string;
+  installment_number: number;
+  due_date: string;
+  amount: string | number;
+  paid_amount: string | number;
+  outstanding: string | number;
+  status: "Pending" | "Partial" | "Paid";
+  days_past_due: number;
+}
+
+interface CollectionPaymentRow extends QueryResultRow {
+  id: string;
+  account_number: string;
+  member_number: string;
+  customer_name: string;
+  branch_name: string;
+  created_at: Date;
+  amount: string | number;
+  payment_method: PersonalLoanPaymentMethod;
+  reference: string | null;
+  received_by_name: string;
+}
+
 interface DisbursementApplicationRow extends QueryResultRow, ApplicationRow {
   id: string;
 }
@@ -343,6 +386,177 @@ export class PersonalLoanAccountRepository {
         nextDueDate: row.next_due_date ?? "",
       };
     });
+  }
+
+  static async findCollectionInstallments(query: PersonalLoanCollectionQuery): Promise<{
+    data: Array<{
+      id: string;
+      accountId: string;
+      accountNo: string;
+      memberRecordId: string;
+      memberId: string;
+      customerName: string;
+      mobileNumber: string;
+      branch: string;
+      product: string;
+      installmentNumber: number;
+      dueDate: string;
+      amount: number;
+      paidAmount: number;
+      outstanding: number;
+      status: "Pending" | "Partial" | "Paid";
+      daysPastDue: number;
+    }>;
+    total: number;
+    summary: { scheduled: number; paid: number; outstanding: number };
+  }> {
+    const offset = (query.page - 1) * query.limit;
+    const filterSql = `($1::date IS NULL OR installment.due_date >= $1::date)
+      AND ($2::date IS NULL OR installment.due_date <= $2::date)
+      AND (
+        $3 = 'all' OR
+        ($3 = 'unpaid' AND installment.paid_amount < installment.amount) OR
+        ($3 = 'overdue' AND installment.due_date <
+          (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+          AND installment.paid_amount < installment.amount) OR
+        ($3 = 'paid' AND installment.paid_amount >= installment.amount)
+      )
+      AND (
+        NULLIF($4, '') IS NULL OR
+        application.applicant_name ILIKE '%' || $4 || '%' OR
+        application.member_number ILIKE '%' || $4 || '%' OR
+        application.mobile_number ILIKE '%' || $4 || '%' OR
+        account.account_number ILIKE '%' || $4 || '%'
+      )`;
+    const [result, summaryResult] = await Promise.all([
+      pool.query<CollectionRow>(
+        `SELECT installment.id, account.id AS account_id,
+                account.account_number, application.member_id AS member_record_id,
+                application.member_number,
+                application.applicant_name AS customer_name,
+                application.mobile_number, application.branch_name,
+                installment.installment_number, installment.due_date,
+                installment.amount, installment.paid_amount,
+                installment.amount - installment.paid_amount AS outstanding,
+                installment.status,
+                GREATEST(
+                  (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date - installment.due_date,
+                  0
+                ) AS days_past_due
+         FROM personal_loan_installments installment
+         JOIN personal_loan_accounts account ON account.id = installment.account_id
+         JOIN personal_loan_applications application ON application.id = account.application_id
+         WHERE ${filterSql}
+         ORDER BY installment.due_date, account.account_number, installment.installment_number
+         LIMIT $5 OFFSET $6`,
+        [query.fromDate ?? null, query.toDate ?? null, query.status, query.search ?? "", query.limit, offset],
+      ),
+      pool.query<{ total: string; scheduled: string | number; paid: string | number; outstanding: string | number }>(
+        `SELECT COUNT(*)::text AS total,
+                COALESCE(SUM(installment.amount), 0) AS scheduled,
+                COALESCE(SUM(installment.paid_amount), 0) AS paid,
+                COALESCE(SUM(installment.amount - installment.paid_amount), 0) AS outstanding
+         FROM personal_loan_installments installment
+         JOIN personal_loan_accounts account ON account.id = installment.account_id
+         JOIN personal_loan_applications application ON application.id = account.application_id
+         WHERE ${filterSql}`,
+        [query.fromDate ?? null, query.toDate ?? null, query.status, query.search ?? ""],
+      ),
+    ]);
+    const summary = summaryResult.rows[0];
+    return {
+      data: result.rows.map((row) => ({
+        id: row.id,
+        accountId: row.account_id,
+        accountNo: row.account_number,
+        memberRecordId: row.member_record_id,
+        memberId: row.member_number,
+        customerName: row.customer_name,
+        mobileNumber: row.mobile_number,
+        branch: row.branch_name,
+        product: "Personal",
+        installmentNumber: row.installment_number,
+        dueDate: dateOnly(row.due_date),
+        amount: money(row.amount),
+        paidAmount: money(row.paid_amount),
+        outstanding: money(row.outstanding),
+        status: row.status,
+        daysPastDue: row.days_past_due,
+      })),
+      total: Number(summary?.total ?? 0),
+      summary: {
+        scheduled: money(summary?.scheduled ?? 0),
+        paid: money(summary?.paid ?? 0),
+        outstanding: money(summary?.outstanding ?? 0),
+      },
+    };
+  }
+
+  static async findRepayments(query: {
+    fromDate?: string;
+    toDate?: string;
+    page: number;
+    limit: number;
+  }): Promise<{
+    data: Array<{
+      id: string;
+      accountNo: string;
+      memberId: string;
+      customerName: string;
+      branch: string;
+      date: string;
+      amount: number;
+      paymentMethod: PersonalLoanPaymentMethod;
+      reference: string | null;
+      receivedBy: string;
+    }>;
+    total: number;
+    totalAmount: number;
+  }> {
+    const filterSql = `($1::date IS NULL OR repayment.created_at >=
+        ($1::date::timestamp AT TIME ZONE 'Asia/Kolkata'))
+      AND ($2::date IS NULL OR repayment.created_at <
+        (($2::date + 1)::timestamp AT TIME ZONE 'Asia/Kolkata'))`;
+    const [result, summaryResult] = await Promise.all([
+      pool.query<CollectionPaymentRow>(
+        `SELECT repayment.id, account.account_number, application.member_number,
+                application.applicant_name AS customer_name,
+                application.branch_name, repayment.created_at, repayment.amount,
+                repayment.payment_method, repayment.reference,
+                repayment.received_by_name
+         FROM personal_loan_repayments repayment
+         JOIN personal_loan_accounts account ON account.id = repayment.account_id
+         JOIN personal_loan_applications application ON application.id = account.application_id
+         WHERE ${filterSql}
+         ORDER BY repayment.created_at DESC, repayment.id DESC
+         LIMIT $3 OFFSET $4`,
+        [query.fromDate ?? null, query.toDate ?? null, query.limit, (query.page - 1) * query.limit],
+      ),
+      pool.query<{ total: string; total_amount: string | number }>(
+        `SELECT COUNT(*)::text AS total,
+                COALESCE(SUM(repayment.amount), 0) AS total_amount
+         FROM personal_loan_repayments repayment
+         WHERE ${filterSql}`,
+        [query.fromDate ?? null, query.toDate ?? null],
+      ),
+    ]);
+    const summary = summaryResult.rows[0];
+    return {
+      data: result.rows.map((row) => ({
+        id: row.id,
+        accountNo: row.account_number,
+        memberId: row.member_number,
+        customerName: row.customer_name,
+        branch: row.branch_name,
+        date: row.created_at.toISOString(),
+        amount: money(row.amount),
+        paymentMethod: row.payment_method,
+        reference: row.reference,
+        receivedBy: row.received_by_name,
+      })),
+      total: Number(summary?.total ?? 0),
+      totalAmount: money(summary?.total_amount ?? 0),
+    };
   }
 
   static async findById(accountNumber: string): Promise<PersonalLoanAccountDetail | null> {
