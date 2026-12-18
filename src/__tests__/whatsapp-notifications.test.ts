@@ -1,17 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildFast2SmsWhatsAppEndpoint,
+  buildLeminAiWhatsAppEndpoint,
   buildWhatsAppTemplatePayload,
   normalizeWhatsAppRecipient,
 } from "../modules/whatsapp/whatsapp-notifications";
 
-describe("Fast2SMS WhatsApp notifications", () => {
-  it("uses the Fast2SMS WhatsApp API endpoint", () => {
-    expect(buildFast2SmsWhatsAppEndpoint("v26.0", "123456789")).toBe(
-      "https://www.fast2sms.com/dev/whatsapp/v26.0/123456789/messages",
-    );
-    expect(buildFast2SmsWhatsAppEndpoint("26.0", "123456789")).toBe(
-      "https://www.fast2sms.com/dev/whatsapp/v26.0/123456789/messages",
+describe("LeminAi WhatsApp notifications", () => {
+  it("uses the LeminAi template-message API endpoint", () => {
+    expect(buildLeminAiWhatsAppEndpoint()).toBe(
+      "https://app.leminai.com/api/v1/messages/template",
     );
   });
 
@@ -28,21 +25,16 @@ describe("Fast2SMS WhatsApp notifications", () => {
       "919000000000",
       ["Test Member", "PL-2026-000001"],
     )).toEqual({
-      messaging_product: "whatsapp",
-      recipient_type: "individual",
       to: "919000000000",
-      type: "template",
-      template: {
-        name: "loan_application_accepted",
-        language: { code: "en_US" },
-        components: [{
-          type: "body",
-          parameters: [
-            { type: "text", text: "Test Member" },
-            { type: "text", text: "PL-2026-000001" },
-          ],
-        }],
-      },
+      template_name: "loan_application_accepted",
+      language: "en_US",
+      components: [{
+        type: "body",
+        parameters: [
+          { type: "text", text: "Test Member" },
+          { type: "text", text: "PL-2026-000001" },
+        ],
+      }],
     });
   });
 
@@ -54,7 +46,7 @@ describe("Fast2SMS WhatsApp notifications", () => {
       ["Test Member", "PLA-2026-000001", "5,000", "18 December 2026"],
     );
 
-    expect(payload.template.name).toBe("payment_due_reminder");
-    expect(payload.template.components[0]?.parameters).toHaveLength(4);
+    expect(payload.template_name).toBe("payment_due_reminder");
+    expect(payload.components[0]?.parameters).toHaveLength(4);
   });
 });

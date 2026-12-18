@@ -9,8 +9,6 @@ export type WhatsAppNotificationType =
 
 type WhatsAppConfig = {
     apiKey: string;
-    apiVersion: string;
-    phoneNumberId: string;
     templateLanguage: string;
 };
 
@@ -29,18 +27,13 @@ export function buildWhatsAppTemplatePayload(
     parameters: string[],
 ): WhatsAppTemplatePayload {
     return {
-        messaging_product: "whatsapp",
-        recipient_type: "individual",
         to: phone,
-        type: "template",
-        template: {
-            name: templates[notificationType],
-            language: { code: language },
-            components: [{
-                type: "body",
-                parameters: parameters.map((text) => ({ type: "text", text })),
-            }],
-        },
+        template_name: templates[notificationType],
+        language,
+        components: [{
+            type: "body",
+            parameters: parameters.map((text) => ({ type: "text", text })),
+        }],
     };
 }
 
@@ -62,12 +55,20 @@ interface MessageDataRow extends RecipientRow {
 }
 
 interface WhatsAppApiResult {
+    data?: {
+        id?: string;
+        message_id?: string;
+        wamid?: string;
+        messages?: Array<{ id?: string }>;
+    };
     messages?: Array<{ id?: string; message_status?: string }>;
-    request_id?: string;
+    id?: string;
+    message_id?: string;
+    wamid?: string;
     status?: boolean;
     success?: boolean;
     message?: string | string[];
-    error?: {
+    error?: string | {
         code?: number | string;
         error_subcode?: number | string;
         is_transient?: boolean;
@@ -78,18 +79,13 @@ interface WhatsAppApiResult {
 }
 
 export interface WhatsAppTemplatePayload {
-    messaging_product: "whatsapp";
-    recipient_type: "individual";
     to: string;
-    type: "template";
-    template: {
-        name: string;
-        language: { code: string };
-        components: Array<{
-            type: "body";
-            parameters: Array<{ type: "text"; text: string }>;
-        }>;
-    };
+    template_name: string;
+    language: string;
+    components: Array<{
+        type: "body";
+        parameters: Array<{ type: "text"; text: string }>;
+    }>;
 }
 
 class WhatsAppDeliveryError extends Error {
@@ -116,43 +112,16 @@ const workerIntervalMs = 60_000;
 const reminderTimeZone = "Asia/Kolkata";
 
 function getWhatsAppConfig(): WhatsAppConfig | null {
-    const required = {
-        FAST2SMS_API_KEY: process.env.FAST2SMS_API_KEY?.trim(),
-        FAST2SMS_PHONE_NUMBER_ID: process.env.FAST2SMS_PHONE_NUMBER_ID?.trim(),
-    };
-    const missing = Object.entries(required)
-        .filter(([, value]) => !value)
-        .map(([key]) => key);
-
-    if (missing.length === Object.keys(required).length) return null;
-    if (missing.length) {
-        throw new Error(`Fast2SMS WhatsApp configuration is incomplete: ${missing.join(", ")}`);
-    }
-
-    const phoneNumberId = required.FAST2SMS_PHONE_NUMBER_ID;
-    const apiKey = required.FAST2SMS_API_KEY;
-    const version = process.env.FAST2SMS_API_VERSION?.trim() || "v26.0";
-    if (!phoneNumberId || !apiKey) {
-        throw new Error("Fast2SMS WhatsApp configuration validation failed");
-    }
-    if (!/^v?\d+\.\d+$/i.test(version)) {
-        throw new Error("FAST2SMS_API_VERSION must be a version such as v26.0");
-    }
-    if (!/^\d+$/.test(phoneNumberId)) {
-        throw new Error("FAST2SMS_PHONE_NUMBER_ID must contain only digits");
-    }
-
+    const apiKey = process.env.LEMINAI_API_KEY?.trim();
+    if (!apiKey) return null;
     return {
-        phoneNumberId,
         apiKey,
-        apiVersion: version.toLowerCase().startsWith("v") ? version : `v${version}`,
         templateLanguage: process.env.WHATSAPP_TEMPLATE_LANGUAGE?.trim() || "en",
     };
 }
 
-export function buildFast2SmsWhatsAppEndpoint(apiVersion: string, phoneNumberId: string): string {
-    const version = apiVersion.toLowerCase().startsWith("v") ? apiVersion : `v${apiVersion}`;
-    return `https://www.fast2sms.com/dev/whatsapp/${version}/${phoneNumberId}/messages`;
+export function buildLeminAiWhatsAppEndpoint(): string {
+    return "https://app.leminai.com/api/v1/messages/template";
 }
 
 export function normalizeWhatsAppRecipient(phone: string): string {
@@ -466,11 +435,11 @@ async function sendTemplate(
     parameters: string[],
 ): Promise<string> {
     const response = await fetch(
-        buildFast2SmsWhatsAppEndpoint(config.apiVersion, config.phoneNumberId),
+        buildLeminAiWhatsAppEndpoint(),
         {
             method: "POST",
             headers: {
-                Authorization: config.apiKey,
+                Authorization: `Bearer ${config.apiKey}`,
                 "Content-Type": "application/json",
             },
             body: JSON.stringify(buildWhatsAppTemplatePayload(
@@ -497,16 +466,19 @@ async function sendTemplate(
     }
 
     if (!response.ok) {
-        const apiError = body?.error;
+        const apiError = typeof body?.error === "object" ? body.error : undefined;
         const apiCode = apiError?.code;
-        const code = apiCode === undefined ? `HTTP_${response.status}` : `FAST2SMS_${apiCode}`;
+        const code = apiCode === undefined ? `HTTP_${response.status}` : `LEMINAI_${apiCode}`;
         const message = typeof body?.message === "string"
             ? body.message
             : Array.isArray(body?.message)
                 ? body.message.join("; ")
                 : undefined;
         throw new WhatsAppDeliveryError(
-            apiError?.message ?? message ?? "Fast2SMS rejected the WhatsApp template message",
+            apiError?.message ??
+                (typeof body?.error === "string" ? body.error : undefined) ??
+                message ??
+                "LeminAi rejected the WhatsApp template message",
             code,
             response.status === 429 ||
             response.status >= 500 ||
@@ -526,27 +498,36 @@ async function sendTemplate(
     }
 
     if (body?.status === false || body?.success === false || body?.error) {
+        const apiError = typeof body.error === "object" ? body.error : undefined;
         const message = typeof body.message === "string"
             ? body.message
             : Array.isArray(body.message)
                 ? body.message.join("; ")
-                : body.error?.message;
+                : apiError?.message;
         throw new WhatsAppDeliveryError(
-            message ?? "Fast2SMS rejected the WhatsApp template message",
-            body.error?.code === undefined
-                ? "FAST2SMS_REJECTED"
-                : `FAST2SMS_${body.error.code}`,
-            body.error?.is_transient === true,
-            body.error?.code === undefined
+            message ?? (typeof body.error === "string" ? body.error : undefined) ??
+                "LeminAi rejected the WhatsApp template message",
+            apiError?.code === undefined
+                ? "LEMINAI_REJECTED"
+                : `LEMINAI_${apiError.code}`,
+            apiError?.is_transient === true,
+            apiError?.code === undefined
                 ? {}
-                : { providerCode: String(body.error.code) },
+                : { providerCode: String(apiError.code) },
         );
     }
 
-    const messageId = body?.request_id ?? body?.messages?.[0]?.id;
+    const messageId = body?.data?.message_id ??
+        body?.data?.wamid ??
+        body?.data?.messages?.[0]?.id ??
+        body?.data?.id ??
+        body?.messages?.[0]?.id ??
+        body?.message_id ??
+        body?.wamid ??
+        body?.id;
     if (!messageId) {
         throw new WhatsAppDeliveryError(
-            "Fast2SMS response did not contain a request or message ID",
+            "LeminAi response did not contain a WhatsApp message ID",
             "MISSING_MESSAGE_ID",
             true,
         );
@@ -631,7 +612,7 @@ async function processNotification(
         await markSent(outbox.id, messageId);
         logger.info(
             { notificationId: outbox.id, type: outbox.notification_type },
-            "WhatsApp template accepted by Fast2SMS",
+            "WhatsApp template accepted by LeminAi",
         );
     } catch (error) {
         const deliveryError = error instanceof WhatsAppDeliveryError
@@ -650,7 +631,7 @@ async function processNotification(
                 errorMessage: deliveryError.message,
                 ...deliveryError.diagnostics,
             },
-            "Fast2SMS WhatsApp template delivery failed",
+            "LeminAi WhatsApp template delivery failed",
         );
         try {
             await markFailedAttempt(outbox, error);
@@ -668,7 +649,7 @@ export function startWhatsAppNotificationWorker(
 ): () => void {
     if (process.env.WHATSAPP_NOTIFICATIONS_ENABLED?.trim().toLowerCase() !== "true") {
         logger.warn(
-            "WhatsApp notifications are disabled; set WHATSAPP_NOTIFICATIONS_ENABLED=true after Fast2SMS is configured",
+            "WhatsApp notifications are disabled; set WHATSAPP_NOTIFICATIONS_ENABLED=true after LeminAi is configured",
         );
         return () => { };
     }
@@ -676,7 +657,7 @@ export function startWhatsAppNotificationWorker(
     const config = getWhatsAppConfig();
     if (!config) {
         throw new Error(
-            "WhatsApp notifications are enabled but Fast2SMS credentials are not configured",
+            "WhatsApp notifications are enabled but LEMINAI_API_KEY is not configured",
         );
     }
 

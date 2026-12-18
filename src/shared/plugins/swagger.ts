@@ -64,6 +64,21 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
             "Credit bureau check attempts and future member assessment sections.",
         },
         {
+          name: "Expenses Management",
+          description:
+            "Office and branch expense APIs for secure receipts, searchable registers, totals, approval decisions and workflow audit history.",
+        },
+        {
+          name: "Company management",
+          description:
+            "Administrator-managed director records, capital contribution records and audited contribution verification.",
+        },
+        {
+          name: "Reports",
+          description:
+            "Authenticated operational and financial reports using persisted loan, collection, branch, employee, and approved expense records.",
+        },
+        {
           name: "Personal loan applications",
           description:
             "Authenticated personal loan application creation, draft updates, and listing.",

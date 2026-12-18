@@ -16,6 +16,8 @@ The backend currently provides:
   payroll slips, and reports.
 - **Branch management** for maintaining active branches and the default
   registration branch.
+- **Expense management** for persisted office/branch expenses, receipt uploads,
+  searchable/filterable expense registers, approvals, and decision audit history.
 - **Member assessment** groundwork for consent-gated credit bureau checks.
   The check API currently records an unavailable attempt; it does not retrieve
   or invent a score until a bureau provider/API is configured.
@@ -262,30 +264,56 @@ API endpoints, schemas, and examples are maintained in Swagger rather than
 duplicated in this README. Start the service and open
 `http://localhost:3001/docs` to view the current documentation.
 
+## Expense management
+
+Apply migration `025_expense_management.sql` to create the expense register,
+starter categories matching the existing expense module category choices,
+private receipt upload records, workflow audit events, and employee permission
+values. Configure employees with the `expenses.read`,
+`expenses.create`, `expenses.update`, and/or `expenses.approve` permissions;
+administrators have access automatically.
+
+The backend provides `GET /expense-categories`, `POST /expenses`,
+`GET /expenses` with search/category/branch/payment/date/status filters,
+`GET /expenses/summary`, `GET /expenses/{id}` with workflow history,
+`GET /expense-approvals`, and `POST /expense-approvals/{id}/decision`.
+Only Pending expenses may be decided; remarks are required, and a submitter
+cannot approve their own expense. Returned expenses can be corrected by their
+submitter and are resubmitted as Pending. Decisions and resubmissions are
+recorded as append-only workflow events.
+
+Receipt files use private S3 storage. `POST /expenses/receipts/upload` returns
+a short-lived presigned POST; the client uploads the file and then supplies its
+key and original file name with the expense request. Supported formats are
+PDF, JPG/JPEG, and PNG. Receipts require `AWS_REGION` and `AWS_S3_BUCKET`;
+`AWS_S3_EXPENSE_RECEIPTS_PREFIX` and `AWS_S3_MAX_EXPENSE_RECEIPT_BYTES` are
+optional and default to `expenses/receipts` and the configured document limit.
+Expense totals include GST. New submissions always start Pending with zero
+approved and paid amounts; this API does not execute payments.
+
 ## WhatsApp loan notifications
 
-The API sends WhatsApp utility templates through Fast2SMS for accepted personal
+The API sends WhatsApp utility templates through LeminAi for accepted personal
 loan applications, completed disbursements, and repayment reminders three days
 before an installment is due. Apply migration
 `023_whatsapp_notification_outbox.sql` before starting the notification worker.
 
-In Fast2SMS, activate WhatsApp API, connect the sending number, and make sure
-the `loan_application_accepted`, `loan_disbursed`, and `payment_due_reminder`
-templates are approved for that number. Configure `FAST2SMS_API_KEY` from
-Fast2SMS Settings > API Key and `FAST2SMS_PHONE_NUMBER_ID` from the Fast2SMS
-WhatsApp account. The optional `FAST2SMS_API_VERSION` defaults to `v26.0`.
-Set `WHATSAPP_TEMPLATE_LANGUAGE` to the exact language code shown for the
-approved templates (for example, `en`). Keep
-`WHATSAPP_NOTIFICATIONS_ENABLED=false` until the Fast2SMS credentials and
-template names/language are verified; then enable it. Keep the API key only in
-the backend environment, never in the frontend or logs. Direct Meta access
-tokens and WABA IDs are not used by this integration.
+In LeminAi, activate WhatsApp API and make sure the
+`loan_application_accepted`, `loan_disbursed`, and `payment_due_reminder`
+templates are approved. The API uses
+`POST https://app.leminai.com/api/v1/messages/template` with a Bearer API key.
+Configure `LEMINAI_API_KEY` using the key from the LeminAi dashboard, and set
+`WHATSAPP_TEMPLATE_LANGUAGE` to the exact language code shown for the approved
+templates (for example, `en_US`). Keep `WHATSAPP_NOTIFICATIONS_ENABLED=false`
+until the credentials, template names, and language are verified; then enable
+it. Keep the API key only in the backend environment, never in the frontend or
+logs.
 
 Notifications are queued transactionally and delivered by a retrying outbox
 worker. The worker checks the member's current WhatsApp consent before sending.
 Members with withdrawn consent are skipped. Repayment reminders use the
 Asia/Kolkata business date and are queued after 09:00 for unpaid installments
-due three days later. A `sent` outbox status means Fast2SMS accepted the
+due three days later. A `sent` outbox status means LeminAi accepted the
 request; delivery receipts are not currently tracked by the backend.
 
 Personal-loan applications use two approval stages. `POST
@@ -373,6 +401,8 @@ Migrations are in `src/db/migrations/`:
     notifications and retry state.
 24. `024_personal_loan_repayment_history_index.sql` — speeds up global
     repayment-history date queries.
+25. `025_expense_management.sql` — stores expense records, categories, receipt
+    upload metadata, approval audit events, and employee expense permissions.
 
 Run migrations with:
 
