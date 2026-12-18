@@ -11,6 +11,7 @@ import * as personalLoanProofStorage from "../modules/personal-loan-management/p
 import type {
   PersonalLoanApplication,
   PersonalLoanApplicationDraft,
+  PersonalLoanApplicationSummary,
 } from "../modules/personal-loan-management/personal-loan-application.types";
 
 const draft: PersonalLoanApplicationDraft = {
@@ -91,6 +92,29 @@ const savedApplication: PersonalLoanApplication = {
   }],
 };
 
+const listedApplication: PersonalLoanApplicationSummary = {
+  id: savedApplication.id,
+  status: savedApplication.status,
+  submittedAt: savedApplication.submittedAt,
+  verificationStatus: savedApplication.verificationStatus,
+  verificationOfficer: savedApplication.verificationOfficer,
+  verificationResult: savedApplication.verificationResult,
+  currentApprovalLevel: savedApplication.currentApprovalLevel,
+  assignedApprover: savedApplication.assignedApprover,
+  applicationDecisionByName: savedApplication.applicationDecisionByName,
+  applicationDecisionAt: savedApplication.applicationDecisionAt,
+  disbursementProofStatus: savedApplication.disbursementProofStatus,
+  loanType: "Personal",
+  applicantName: savedApplication.applicantName,
+  memberId: savedApplication.memberId,
+  mobileNumber: savedApplication.mobileNumber,
+  branch: savedApplication.branch,
+  requestedAmount: savedApplication.requestedAmount,
+  purpose: savedApplication.purpose,
+  applicationDate: savedApplication.applicationDate,
+  assignedEmployee: savedApplication.assignedEmployee,
+};
+
 describe("Personal loan application API", () => {
   let app: FastifyInstance;
 
@@ -139,9 +163,13 @@ describe("Personal loan application API", () => {
     expect(officers?.summary).toContain("loan officers");
     expect(JSON.stringify(officers?.responses)).toContain("employees");
     expect(list?.summary).toBe("List personal loan applications");
+    expect(list?.description).toContain("summary fields");
     expect(getApplication?.summary).toBe("Get a personal loan application");
     expect(JSON.stringify(getApplication?.responses)).toContain("applicationDecisionAt");
     expect(JSON.stringify(list?.responses)).toContain("verificationStatus");
+    expect(JSON.stringify(list?.responses)).not.toContain('"guarantor"');
+    expect(JSON.stringify(list?.responses)).not.toContain('"repayment"');
+    expect(JSON.stringify(list?.responses)).not.toContain('"documents"');
     expect(create?.summary).toBe("Create a personal loan application");
     expect(JSON.stringify(create)).toContain("memberRecordId");
     expect(JSON.stringify(create?.responses)).toContain("201");
@@ -157,7 +185,7 @@ describe("Personal loan application API", () => {
     expect(JSON.stringify(list?.responses)).toContain("Pending Disbursement");
     expect(JSON.stringify(list?.responses)).toContain("Disbursement Rejected");
     expect(JSON.stringify(list?.responses)).toContain("applicationDecisionByName");
-    expect(JSON.stringify(list?.responses)).toContain("disbursementDecisionNote");
+    expect(JSON.stringify(getApplication?.responses)).toContain("disbursementDecisionNote");
     expect(accounts?.summary).toBe("List personal loan accounts");
     expect(collections?.summary).toBe("List personal loan installments for collection");
     expect(JSON.stringify(collections)).toContain("overdue");
@@ -466,9 +494,9 @@ describe("Personal loan application API", () => {
     const create = vi
       .spyOn(PersonalLoanApplicationRepository, "create")
       .mockResolvedValue(savedApplication);
-    const findAll = vi
-      .spyOn(PersonalLoanApplicationRepository, "findAll")
-      .mockResolvedValue([savedApplication]);
+    const findAllSummaries = vi
+      .spyOn(PersonalLoanApplicationRepository, "findAllSummaries")
+      .mockResolvedValue([listedApplication]);
     const findById = vi
       .spyOn(PersonalLoanApplicationRepository, "findById")
       .mockResolvedValue(savedApplication);
@@ -499,7 +527,11 @@ describe("Personal loan application API", () => {
       expect(listed.status).toBe(200);
       expect(listed.body.data).toHaveLength(1);
       expect(listed.body.data[0].status).toBe("Draft");
-      expect(findAll).toHaveBeenCalledOnce();
+      expect(listed.body.data[0]).toHaveProperty("purpose", "Education");
+      expect(listed.body.data[0]).not.toHaveProperty("guarantor");
+      expect(listed.body.data[0]).not.toHaveProperty("loan");
+      expect(listed.body.data[0]).not.toHaveProperty("documents");
+      expect(findAllSummaries).toHaveBeenCalledOnce();
 
       const fetched = await request(app.server)
         .get("/api/personal-loan-applications/PL-2025-000001")
@@ -510,7 +542,7 @@ describe("Personal loan application API", () => {
       expect(findById).toHaveBeenCalledWith("PL-2025-000001");
     } finally {
       create.mockRestore();
-      findAll.mockRestore();
+      findAllSummaries.mockRestore();
       findById.mockRestore();
     }
   });

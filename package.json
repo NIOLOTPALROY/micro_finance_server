@@ -1,7 +1,7 @@
 {
   "name": "micro-finance-backend",
   "version": "1.0.0",
-  "description": "Stateful authentication backend with Fastify, PostgreSQL and Kysely",
+  "description": "Stateful authentication backend with Fastify and PostgreSQL",
   "main": "dist/server.js",
   "type": "module",
   "scripts": {
@@ -10,7 +10,6 @@
     "start": "node dist/server.js",
     "db:migrate": "node-pg-migrate -m src/db/migrations up",
     "db:seed": "tsx src/db/seed.ts",
-    "db:generate": "kysely-codegen --url \"$DATABASE_URL\" --out-file src/db/database.types.ts",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
@@ -20,7 +19,6 @@
     "stateful-auth",
     "fastify",
     "postgresql",
-    "kysely",
     "typescript"
   ],
   "author": "",

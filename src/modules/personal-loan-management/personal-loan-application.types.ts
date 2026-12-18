@@ -96,6 +96,30 @@ export interface PersonalLoanApplication
   activity: PersonalLoanApplicationActivity[];
 }
 
+export type PersonalLoanApplicationSummary = Pick<
+  PersonalLoanApplication,
+  | "id"
+  | "status"
+  | "submittedAt"
+  | "verificationStatus"
+  | "verificationOfficer"
+  | "verificationResult"
+  | "currentApprovalLevel"
+  | "assignedApprover"
+  | "applicationDecisionByName"
+  | "applicationDecisionAt"
+  | "disbursementProofStatus"
+  | "loanType"
+  | "applicantName"
+  | "memberId"
+  | "mobileNumber"
+  | "branch"
+  | "requestedAmount"
+  | "purpose"
+  | "applicationDate"
+  | "assignedEmployee"
+>;
+
 export interface PersonalLoanApplicationBody {
   application: PersonalLoanApplicationDraft;
   status: "Draft" | "Pending Verification";
