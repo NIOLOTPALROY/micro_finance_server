@@ -161,8 +161,12 @@ health, restoring the previous image if the new one fails its health check.
 After deployment, check `GET /api/health` and compare its `revision` value with
 the GitHub Actions run's commit SHA.
 
-For a step-by-step guide to GitHub Actions CI, Docker image publishing, and
-staged deployment, see [CI/CD Guidelines](./docs/cicd-guidelines.md).
+Pushes to `development` use a separate CI/CD workflow and deploy only the
+backend container to a persistent InstaBox Linux machine. Configure the
+`INSTABOX_API_KEY` Actions secret and `INSTABOX_MACHINE` repository variable,
+and create a development-only environment file at
+`~/.config/micro-finance-api-development/.env` on the machine. See
+[CI/CD Guidelines](./docs/cicd-guidelines.md) for setup details.
 
 ## Configuration
 
