@@ -145,7 +145,7 @@ jobs:
       - name: Deploy verified image to InstaBox
         env:
           INSTABOX_API_KEY: ${{ secrets.INSTABOX_API_KEY }}
-          INSTABOX_MACHINE: ${{ vars.INSTABOX_MACHINE }}
+          INSTABOX_MACHINE: ${{ secrets.INSTABOX_MACHINE }}
         run: |
           set -euo pipefail
           if [[ -z "$INSTABOX_API_KEY" || -z "$INSTABOX_MACHINE" ]]; then
