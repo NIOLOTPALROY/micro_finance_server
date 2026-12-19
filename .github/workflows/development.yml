@@ -3,6 +3,8 @@ name: Development CI/CD
 on:
   pull_request:
     branches: [development]
+  push:
+    branches: [development]
 
 permissions:
   contents: read
@@ -64,7 +66,10 @@ jobs:
 
   publish:
     name: publish development image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/development' &&
+      github.repository == 'NIOLOTPALROY/micro_finance_server'
     needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -114,7 +119,10 @@ jobs:
 
   deploy:
     name: deploy development InstaBox machine
-    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    if: >-
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/development' &&
+      github.repository == 'NIOLOTPALROY/micro_finance_server'
     needs: publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
