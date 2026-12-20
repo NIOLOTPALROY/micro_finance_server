@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { requirePermission, requireRole } from "../auth/auth.middleware";
+import { authenticate, requirePermission, requireRole } from "../auth/auth.middleware";
 import {
     closeMemberFileStorage,
     createMemberFileDownload,
@@ -10,6 +10,7 @@ import {
     MemberDeletionConflictError,
     MemberRepository,
 } from "./member.repository";
+import { MemberPortalRepository } from "./member-portal.repository";
 import {
     createMemberBodySchema,
     memberFileDownloadQuerySchema,
@@ -63,6 +64,29 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
     app.addHook("onClose", async () => {
         closeMemberFileStorage();
     });
+
+    app.get(
+        "/member-portal/dashboard",
+        {
+            preHandler: [authenticate, requireRole("member")],
+            schema: {
+                summary: "Get the signed-in member's portal dashboard",
+                description:
+                    "Returns only the authenticated member's own profile summary, loan applications, accounts, installments, and repayment history. Sensitive KYC, bank, and private file data are excluded.",
+                tags: ["Member portal"],
+                security: [{ sessionCookie: [] }],
+            },
+        },
+        async (request, reply) => {
+            const dashboard = await MemberPortalRepository.getDashboard(
+                request.session.userId!,
+            );
+            if (!dashboard) {
+                return reply.status(404).send({ error: "Member account not found" });
+            }
+            return reply.send(dashboard);
+        },
+    );
 
     app.post<{ Body: MemberFileUploadBody }>(
         "/members/files/upload",

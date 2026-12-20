@@ -17,9 +17,27 @@ export class AuthUserRepository {
   static async findByEmail(email: string): Promise<User | undefined> {
     const result = await pool.query(
       "SELECT * FROM users WHERE email = $1",
-      [email]
+      [email],
     );
     return result.rows[0] as User | undefined;
+  }
+
+  static async findMemberByMobile(mobile: string): Promise<User | undefined> {
+    let digits = mobile.replace(/\D/g, "");
+    if (digits.startsWith("91") && digits.length === 12) digits = digits.slice(2);
+    if (digits.length < 8 || digits.length > 15) return undefined;
+    const result = await pool.query(
+      `SELECT *
+       FROM users u
+       JOIN member_personal_information p ON p.user_id = u.id
+       WHERE u.role = 'member'
+         AND u.member_number IS NOT NULL
+         AND regexp_replace(p.mobile_number, '[^0-9]', '', 'g') IN ($1, '91' || $1)
+       LIMIT 2`,
+      [digits],
+    );
+    if (result.rows.length !== 1) return undefined;
+    return result.rows[0] as User;
   }
 
   static async findById(id: string): Promise<User | undefined> {
