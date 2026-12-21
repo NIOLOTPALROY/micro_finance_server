@@ -34,6 +34,12 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
             formedOn: string;
             memberIds: string[];
             leaderMemberId?: string;
+            treasurerMemberId?: string;
+            center?: string;
+            meetingTime?: string;
+            meetingPlace?: string;
+            assignedAgentId?: string;
+            assignedAgentName?: string;
         };
     }>(
         "/group-loan-groups",
@@ -79,6 +85,45 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
             preHandler: [authenticate, requirePermission("personal_loans.read")],
         },
         async () => ({ data: await GroupLoanRepository.listAccounts(true) }),
+    );
+
+    app.get<{ Params: { id: string } }>(
+        "/group-loans/:id",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+        },
+        async (request, reply) => {
+            const result = await GroupLoanRepository.getAccount(request.params.id);
+            if (!result) return reply.status(404).send({ error: "Group loan account not found" });
+            return reply.send(result);
+        },
+    );
+
+    app.post<{
+        Params: { id: string };
+        Body: {
+            amount: number;
+            paymentMethod: "Cash" | "Bank transfer" | "UPI" | "Cheque";
+            reference?: string;
+            notes?: string;
+        };
+    }>(
+        "/group-loans/:id/repayments",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.update")],
+        },
+        async (request, reply) => {
+            try {
+                const account = await GroupLoanRepository.recordRepayment(
+                    request.params.id,
+                    request.body,
+                    request.session.userId!,
+                );
+                return reply.send({ account });
+            } catch (error) {
+                return errorReply(reply, error);
+            }
+        },
     );
 
     app.get(
