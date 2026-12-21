@@ -16,6 +16,7 @@ import { dashboardRoutes } from "./modules/dashboard/dashboard.routes";
 import { registerExpenseManagementModule } from "./modules/expense-management";
 import { registerCompanyManagementModule } from "./modules/company-management";
 import { registerReportsModule } from "./modules/reports";
+import { groupLoanRoutes } from "./modules/group-loan-management/group-loan.routes";
 import { registerSwagger } from "./shared/plugins/swagger";
 
 // Extend Fastify session with custom properties
@@ -90,6 +91,7 @@ export async function buildApp() {
             await registerExpenseManagementModule(api);
             await registerCompanyManagementModule(api);
             await registerReportsModule(api);
+            await api.register(groupLoanRoutes);
         },
         { prefix: "/api" },
     );

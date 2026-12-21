@@ -103,6 +103,7 @@ describe("Member management personal information", () => {
             loans: [],
             installments: [],
             payments: [],
+            upiPayments: [],
         };
         const getDashboard = vi
             .spyOn(MemberPortalRepository, "getDashboard")

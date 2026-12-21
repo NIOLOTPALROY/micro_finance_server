@@ -1,4 +1,5 @@
 import { pool } from "../../shared/database/pool";
+import { ManualUpiPaymentRepository } from "../personal-loan-management/manual-upi-payment.repository";
 
 export interface MemberPortalData {
   profile: {
@@ -44,6 +45,23 @@ export interface MemberPortalData {
     paymentMethod: string;
     reference: string | null;
   }>;
+  upiPayments: Array<{
+    id: string;
+    accountNumber: string;
+    memberId: string;
+    memberName: string;
+    memberNumber: string;
+    amount: number;
+    utr: string;
+    status: "Pending" | "Verified" | "Rejected";
+    payerUpiId: string | null;
+    payerName: string | null;
+    memberNote: string | null;
+    submittedAt: string;
+    reviewedByName: string | null;
+    reviewedAt: string | null;
+    rejectionReason: string | null;
+  }>;
 }
 
 function asNumber(value: string | number): number {
@@ -79,6 +97,8 @@ export class MemberPortalRepository {
     );
     const profile = profileResult.rows[0];
     if (!profile) return null;
+
+    const upiPayments = await ManualUpiPaymentRepository.listForMember(memberId);
 
     const [applicationsResult, loansResult, installmentsResult, paymentsResult] =
       await Promise.all([
@@ -215,6 +235,7 @@ export class MemberPortalRepository {
         paymentMethod: row.payment_method,
         reference: row.reference,
       })),
+      upiPayments,
     };
   }
 }

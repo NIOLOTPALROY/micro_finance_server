@@ -11,6 +11,7 @@ import {
     MemberRepository,
 } from "./member.repository";
 import { MemberPortalRepository } from "./member-portal.repository";
+import { ManualUpiPaymentRepository } from "../personal-loan-management/manual-upi-payment.repository";
 import {
     createMemberBodySchema,
     memberFileDownloadQuerySchema,
@@ -86,6 +87,82 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             }
             return reply.send(dashboard);
         },
+    );
+
+    app.get(
+        "/member-portal/upi-payment/config",
+        {
+            preHandler: [authenticate, requireRole("member")],
+            schema: {
+                summary: "Get the configured member UPI payment details",
+                tags: ["Member portal"],
+            },
+        },
+        async (_request, reply) => {
+            const upiId = process.env.PAYMENT_UPI_ID?.trim();
+            const payeeName = process.env.PAYMENT_UPI_NAME?.trim();
+            if (!upiId || !payeeName) {
+                return reply.status(503).send({
+                    error: "UPI payment is not configured. Set PAYMENT_UPI_ID and PAYMENT_UPI_NAME.",
+                });
+            }
+            return reply.send({ upiId, payeeName });
+        },
+    );
+
+    app.post<{
+        Body: {
+            accountNumber: string;
+            amount: number;
+            utr: string;
+            payerUpiId?: string;
+            payerName?: string;
+            memberNote?: string;
+        };
+    }>(
+        "/member-portal/upi-payments",
+        {
+            preHandler: [authenticate, requireRole("member")],
+            schema: {
+                summary: "Submit a manual UPI payment claim",
+                tags: ["Member portal"],
+            },
+        },
+        async (request, reply) => {
+            try {
+                const claim = await ManualUpiPaymentRepository.submit(
+                    request.session.userId!,
+                    request.body,
+                );
+                return reply.status(201).send({ claim });
+            } catch (error) {
+                if (
+                    error instanceof Error &&
+                    "statusCode" in error &&
+                    typeof (error as { statusCode?: unknown }).statusCode === "number"
+                ) {
+                    const statusError = error as Error & { statusCode: number };
+                    return reply.status(statusError.statusCode).send({ error: statusError.message });
+                }
+                throw error;
+            }
+        },
+    );
+
+    app.get(
+        "/member-portal/upi-payments",
+        {
+            preHandler: [authenticate, requireRole("member")],
+            schema: {
+                summary: "List the signed-in member's manual UPI payment claims",
+                tags: ["Member portal"],
+            },
+        },
+        async (request) => ({
+            data: await ManualUpiPaymentRepository.listForMember(
+                request.session.userId!,
+            ),
+        }),
     );
 
     app.post<{ Body: MemberFileUploadBody }>(
