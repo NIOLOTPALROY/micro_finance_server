@@ -3,9 +3,104 @@ import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { AuthUserRepository } from "./auth.repository";
 import { verifyPassword } from "./password";
 import type { LoginBody } from "./auth.types";
+import {
+    activateMemberPassword,
+    MemberActivationError,
+    requestMemberActivationOtp,
+} from "./member-activation.service";
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
     const typedApp = app.withTypeProvider<ZodTypeProvider>();
+
+    typedApp.post<{ Body: { mobile: string } }>(
+        "/auth/member-activation/request",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Request a member account activation code",
+                description:
+                    "Sends an activation code to the registered WhatsApp number when the member has WhatsApp consent. The response does not reveal whether the member exists.",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile"],
+                    properties: { mobile: { type: "string", minLength: 8, maxLength: 20 } },
+                },
+                response: {
+                    200: {
+                        type: "object",
+                        required: ["message"],
+                        properties: { message: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                await requestMemberActivationOtp(request.body.mobile);
+                return reply.send({
+                    message: "If the member is eligible, an activation code has been sent to the registered WhatsApp number.",
+                });
+            } catch (error) {
+                if (error instanceof MemberActivationError) {
+                    return reply.status(error.statusCode).send({ error: error.message });
+                }
+                throw error;
+            }
+        },
+    );
+
+    typedApp.post<{ Body: { mobile: string; code: string; password: string } }>(
+        "/auth/member-activation/verify",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Activate a member password",
+                description:
+                    "Verifies a short-lived activation code and sets the member's initial password. The member can then log in with the registered mobile number.",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile", "code", "password"],
+                    properties: {
+                        mobile: { type: "string", minLength: 8, maxLength: 20 },
+                        code: { type: "string", pattern: "^[0-9]{6}$" },
+                        password: { type: "string", minLength: 12, maxLength: 128 },
+                    },
+                },
+                response: {
+                    200: {
+                        type: "object",
+                        required: ["message"],
+                        properties: { message: { type: "string" } },
+                    },
+                    400: {
+                        type: "object",
+                        required: ["error"],
+                        properties: { error: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const activated = await activateMemberPassword(
+                    request.body.mobile,
+                    request.body.code,
+                    request.body.password,
+                );
+                if (!activated) {
+                    return reply.status(400).send({ error: "The activation code is invalid or expired." });
+                }
+                return reply.send({ message: "Member access activated. Sign in with your mobile number and new password." });
+            } catch (error) {
+                if (error instanceof MemberActivationError) {
+                    return reply.status(error.statusCode).send({ error: error.message });
+                }
+                throw error;
+            }
+        },
+    );
 
     typedApp.post<{ Body: LoginBody }>(
         "/auth/login",
@@ -14,14 +109,16 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                 tags: ["Mobile app authentication"],
                 summary: "Log in to the mobile app",
                 description:
-                    "Authenticates an active employee account (or another supported account) and starts a cookie session. Retain the HttpOnly sessionId cookie from Set-Cookie and send it with subsequent requests; employee permissions are returned for client-side feature visibility.",
+                    "Authenticates an active employee by email or an activated member by registered mobile number and starts a cookie session. Retain the HttpOnly sessionId cookie from Set-Cookie and send it with subsequent requests; employee permissions are returned for client-side feature visibility.",
                 body: {
                     type: "object",
-                    required: ["email", "password"],
+                    required: ["password"],
                     properties: {
                         email: { type: "string", format: "email" },
+                        identifier: { type: "string", minLength: 1, maxLength: 255 },
                         password: { type: "string", minLength: 1 },
                     },
+                    anyOf: [{ required: ["email"] }, { required: ["identifier"] }],
                 },
                 response: {
                     200: {
@@ -61,12 +158,15 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             },
         },
         async (req, reply) => {
-            const { email, password } = req.body;
-            const user = await AuthUserRepository.findByEmail(email);
+            const identifier = (req.body.identifier ?? req.body.email ?? "").trim();
+            const password = req.body.password;
+            const user = identifier.includes("@")
+                ? await AuthUserRepository.findByEmail(identifier)
+                : await AuthUserRepository.findMemberByMobile(identifier);
 
             if (
                 !user ||
-                !user.email ||
+                (!user.email && user.role !== "member") ||
                 !user.password_hash ||
                 (user.role === "member" && user.member_status === "inactive") ||
                 (user.role === "employee" && user.employee_status !== "active")
@@ -84,7 +184,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                     : [];
 
             req.session.userId = user.id;
-            req.session.email = user.email;
+            req.session.email = user.email ?? "";
             req.session.name = user.name;
             req.session.role = user.role;
 
@@ -92,7 +192,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                 message: "Logged in successfully",
                 user: {
                     id: user.id,
-                    email: user.email,
+                    email: user.email ?? "",
                     name: user.name,
                     role: user.role,
                     permissions,
@@ -143,7 +243,8 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             const user = await AuthUserRepository.findById(req.session.userId);
             if (
                 !user ||
-                (user.role === "employee" && user.employee_status !== "active")
+                (user.role === "employee" && user.employee_status !== "active") ||
+                (user.role === "member" && user.member_status === "inactive")
             ) {
                 return reply.status(401).send({ error: "Not authenticated" });
             }
@@ -155,7 +256,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             return reply.send({
                 user: {
                     id: user.id,
-                    email: user.email,
+                    email: user.email ?? "",
                     name: user.name,
                     role: user.role,
                     permissions,

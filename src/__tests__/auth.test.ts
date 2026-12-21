@@ -46,6 +46,8 @@ describe('Auth Functionality', () => {
     expect(specification.paths?.['/api/auth/logout']?.post?.tags).toContain(
       'Mobile app authentication',
     );
+    expect(specification.paths?.['/api/auth/member-activation/request']?.post?.summary)
+      .toBe('Request a member account activation code');
   });
 
   it('should allow an admin to log in', async () => {
@@ -89,6 +91,57 @@ describe('Auth Functionality', () => {
 
     expect(res.status).toBe(401);
     expect(res.body).toHaveProperty('error', 'Invalid email or password');
+  });
+
+  it('allows an activated member to log in with their registered mobile number', async () => {
+    const mobile = '9000000000';
+    const member = {
+      id: '00000000-0000-4000-8000-000000000004',
+      email: null,
+      name: 'Member User',
+      password_hash: createHash('sha256').update('member-password').digest('hex'),
+      role: 'member' as const,
+      member_status: 'approved',
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+    const findMemberByMobile = vi
+      .spyOn(AuthUserRepository, 'findMemberByMobile')
+      .mockResolvedValue(member);
+
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/login')
+        .send({ identifier: mobile, password: 'member-password' });
+
+      expect(findMemberByMobile).toHaveBeenCalledWith(mobile);
+      expect(response.status).toBe(200);
+      expect(response.body.user).toMatchObject({
+        id: member.id,
+        email: '',
+        name: member.name,
+        role: 'member',
+        permissions: [],
+      });
+    } finally {
+      findMemberByMobile.mockRestore();
+    }
+  });
+
+  it('reports missing OTP signing configuration without looking up a member', async () => {
+    const originalSecret = process.env.MEMBER_OTP_SECRET;
+    delete process.env.MEMBER_OTP_SECRET;
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/member-activation/request')
+        .send({ mobile: '9000000000' });
+
+      expect(response.status).toBe(503);
+      expect(response.body.error).toContain('MEMBER_OTP_SECRET');
+    } finally {
+      if (originalSecret === undefined) delete process.env.MEMBER_OTP_SECRET;
+      else process.env.MEMBER_OTP_SECRET = originalSecret;
+    }
   });
 
   it('should prevent an inactive member from logging in', async () => {
