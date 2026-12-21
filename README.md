@@ -161,8 +161,12 @@ health, restoring the previous image if the new one fails its health check.
 After deployment, check `GET /api/health` and compare its `revision` value with
 the GitHub Actions run's commit SHA.
 
-For a step-by-step guide to GitHub Actions CI, Docker image publishing, and
-staged deployment, see [CI/CD Guidelines](./docs/cicd-guidelines.md).
+Pushes to `development` use a separate CI/CD workflow and deploy only the
+backend container to a persistent InstaBox Linux machine. Configure the
+`INSTABOX_API_KEY` Actions secret and `INSTABOX_MACHINE` repository variable,
+and create a development-only environment file at
+`~/.config/micro-finance-api-development/.env` on the machine. See
+[CI/CD Guidelines](./docs/cicd-guidelines.md) for setup details.
 
 ## Configuration
 
@@ -309,6 +313,13 @@ until the credentials, template names, and language are verified; then enable
 it. Keep the API key only in the backend environment, never in the frontend or
 logs.
 
+Member mobile-app activation also sends an authentication OTP through LeminAi.
+Approve an authentication template with one body parameter for the six-digit
+code, then configure `LEMINAI_MEMBER_OTP_TEMPLATE_NAME` to its exact name and
+`MEMBER_OTP_SECRET` to a unique random secret of at least 32 characters. Keep
+the language set to the template's approved language. Activation is sent only
+to the member's registered mobile when WhatsApp consent is recorded.
+
 Notifications are queued transactionally and delivered by a retrying outbox
 worker. The worker checks the member's current WhatsApp consent before sending.
 Members with withdrawn consent are skipped. Repayment reminders use the
@@ -403,6 +414,14 @@ Migrations are in `src/db/migrations/`:
     repayment-history date queries.
 25. `025_expense_management.sql` — stores expense records, categories, receipt
     upload metadata, approval audit events, and employee expense permissions.
+26. `026_company_management.sql` — stores company settings and branch-level
+     company configuration.
+27. `027_expense_workflows.sql` — stores expense approval and payment workflow
+     state.
+28. `028_recurring_expense_payment_method.sql` — stores payment method details
+     for recurring expenses.
+29. `029_member_activation_otps.sql` — stores hashed, expiring member account
+     activation codes and attempt limits.
 
 Run migrations with:
 

@@ -13,6 +13,7 @@ import type {
     PersonalLoanDisbursementRejectionBody,
     PersonalLoanTransitionBody,
 } from "./personal-loan-application.types";
+import { ManualUpiPaymentRepository } from "./manual-upi-payment.repository";
 
 const documentSchema = {
     type: "object",
@@ -1084,6 +1085,87 @@ export async function personalLoanApplicationRoutes(
                 request.session.userId!,
             ),
         }),
+    );
+
+    typedApp.get(
+        "/personal-loan-upi-payments",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "List pending member UPI payment claims",
+            },
+        },
+        async () => ({
+            data: await ManualUpiPaymentRepository.listPending(200),
+        }),
+    );
+
+    typedApp.post<{ Params: { id: string } }>(
+        "/personal-loan-upi-payments/:id/verify",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "Verify a member UPI payment claim",
+            },
+        },
+        async (request, reply) => {
+            try {
+                const claim = await ManualUpiPaymentRepository.verify(
+                    request.params.id,
+                    request.session.userId!,
+                );
+                return reply.send({ claim });
+            } catch (error) {
+                if (
+                    error instanceof Error &&
+                    "statusCode" in error &&
+                    typeof (error as { statusCode?: unknown }).statusCode === "number"
+                ) {
+                    const statusError = error as Error & { statusCode: number };
+                    return reply.status(statusError.statusCode).send({ error: statusError.message });
+                }
+                throw error;
+            }
+        },
+    );
+
+    typedApp.post<{ Params: { id: string }; Body: { reason: string } }>(
+        "/personal-loan-upi-payments/:id/reject",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            schema: {
+                tags: ["Personal loan accounts"],
+                summary: "Reject a member UPI payment claim",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["reason"],
+                    properties: { reason: { type: "string", minLength: 1, maxLength: 2000 } },
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const claim = await ManualUpiPaymentRepository.reject(
+                    request.params.id,
+                    request.session.userId!,
+                    request.body.reason,
+                );
+                return reply.send({ claim });
+            } catch (error) {
+                if (
+                    error instanceof Error &&
+                    "statusCode" in error &&
+                    typeof (error as { statusCode?: unknown }).statusCode === "number"
+                ) {
+                    const statusError = error as Error & { statusCode: number };
+                    return reply.status(statusError.statusCode).send({ error: statusError.message });
+                }
+                throw error;
+            }
+        },
     );
 
     await personalLoanAgentRoutes(app);

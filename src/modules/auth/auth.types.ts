@@ -1,5 +1,6 @@
 export interface LoginBody {
-  email: string;
+  email?: string;
+  identifier?: string;
   password: string;
 }
 

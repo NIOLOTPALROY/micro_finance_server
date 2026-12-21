@@ -6,6 +6,7 @@ import {
     MemberDeletionConflictError,
     MemberRepository,
 } from "../modules/member-management/member.repository";
+import { MemberPortalRepository } from "../modules/member-management/member-portal.repository";
 
 describe("Member management personal information", () => {
     let app: FastifyInstance;
@@ -85,6 +86,55 @@ describe("Member management personal information", () => {
         expect(JSON.stringify(searchOperation ?? {})).toContain("total_pages");
         expect(listOperation?.description).toContain("member summary only");
         expect(JSON.stringify(listOperation ?? {})).toContain("total_pages");
+    });
+
+    it("returns only the authenticated member's portal dashboard", async () => {
+        const dashboard = {
+            profile: {
+                memberNumber: "MF-00000001",
+                name: "Member One",
+                mobileNumber: "9000000000",
+                email: null,
+                registrationStatus: "approved",
+                registrationDate: "2026-01-01",
+                branch: "Main",
+            },
+            applications: [],
+            loans: [],
+            installments: [],
+            payments: [],
+            upiPayments: [],
+        };
+        const getDashboard = vi
+            .spyOn(MemberPortalRepository, "getDashboard")
+            .mockResolvedValue(dashboard);
+        try {
+            const sessionResponse = await request(app.server)
+                .post("/__tests__/member-session")
+                .send();
+            const cookie = sessionResponse.headers["set-cookie"];
+            const response = await request(app.server)
+                .get("/api/member-portal/dashboard")
+                .set("Cookie", Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""));
+
+            expect(response.status).toBe(200);
+            expect(response.body).toEqual(dashboard);
+            expect(getDashboard).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000002");
+        } finally {
+            getDashboard.mockRestore();
+        }
+    });
+
+    it("blocks employees from member portal data", async () => {
+        const sessionResponse = await request(app.server)
+            .post("/__tests__/admin-session")
+            .send();
+        const cookie = sessionResponse.headers["set-cookie"];
+        const response = await request(app.server)
+            .get("/api/member-portal/dashboard")
+            .set("Cookie", Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""));
+
+        expect(response.status).toBe(403);
     });
 
     it("lists active employee agents for member registration", async () => {

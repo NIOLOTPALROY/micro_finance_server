@@ -6,6 +6,9 @@ export type WhatsAppNotificationType =
     | "loan_application_accepted"
     | "loan_disbursed"
     | "payment_due_reminder";
+type WhatsAppTemplateType =
+    | WhatsAppNotificationType
+    | "member_account_activation_otp";
 
 type WhatsAppConfig = {
     apiKey: string;
@@ -21,19 +24,35 @@ interface OutboxRow extends QueryResultRow {
 }
 
 export function buildWhatsAppTemplatePayload(
-    notificationType: WhatsAppNotificationType,
+    notificationType: WhatsAppTemplateType,
     language: string,
     phone: string,
     parameters: string[],
 ): WhatsAppTemplatePayload {
+    const components: WhatsAppTemplatePayload["components"] = [{
+        type: "body",
+        parameters: parameters.map((text) => ({ type: "text", text })),
+    }];
+    if (notificationType === "member_account_activation_otp") {
+        const code = parameters[0];
+        if (!code) {
+            throw new Error("Member activation OTP template requires a code");
+        }
+        components.push({
+            type: "button",
+            sub_type: "url",
+            index: "0",
+            parameters: [{ type: "text", text: code }],
+        });
+    }
+
     return {
         to: phone,
-        template_name: templates[notificationType],
+        template_name: notificationType === "member_account_activation_otp"
+            ? process.env.LEMINAI_MEMBER_OTP_TEMPLATE_NAME?.trim() ?? ""
+            : templates[notificationType],
         language,
-        components: [{
-            type: "body",
-            parameters: parameters.map((text) => ({ type: "text", text })),
-        }],
+        components,
     };
 }
 
@@ -83,7 +102,9 @@ export interface WhatsAppTemplatePayload {
     template_name: string;
     language: string;
     components: Array<{
-        type: "body";
+        type: "body" | "button";
+        sub_type?: "url";
+        index?: string;
         parameters: Array<{ type: "text"; text: string }>;
     }>;
 }
@@ -430,10 +451,21 @@ async function loadNotificationData(
 
 async function sendTemplate(
     config: WhatsAppConfig,
-    notificationType: WhatsAppNotificationType,
+    notificationType: WhatsAppTemplateType,
     phone: string,
     parameters: string[],
 ): Promise<string> {
+    const templateName = notificationType === "member_account_activation_otp"
+        ? process.env.LEMINAI_MEMBER_OTP_TEMPLATE_NAME?.trim()
+        : templates[notificationType];
+    if (!templateName) {
+        throw new WhatsAppDeliveryError(
+            "LEMINAI_MEMBER_OTP_TEMPLATE_NAME must be set to an approved OTP template",
+            "MISSING_OTP_TEMPLATE",
+            false,
+        );
+    }
+
     const response = await fetch(
         buildLeminAiWhatsAppEndpoint(),
         {
@@ -442,12 +474,15 @@ async function sendTemplate(
                 Authorization: `Bearer ${config.apiKey}`,
                 "Content-Type": "application/json",
             },
-            body: JSON.stringify(buildWhatsAppTemplatePayload(
-                notificationType,
-                config.templateLanguage,
-                phone,
-                parameters,
-            )),
+            body: JSON.stringify({
+                ...buildWhatsAppTemplatePayload(
+                    notificationType,
+                    config.templateLanguage,
+                    phone,
+                    parameters,
+                ),
+                template_name: templateName,
+            }),
             signal: AbortSignal.timeout(15_000),
         },
     );
@@ -463,6 +498,7 @@ async function sendTemplate(
                 true,
             );
         }
+
     }
 
     if (!response.ok) {
@@ -533,6 +569,22 @@ async function sendTemplate(
         );
     }
     return messageId;
+}
+
+export async function sendMemberActivationOtp(
+    phone: string,
+    code: string,
+): Promise<void> {
+    const config = getWhatsAppConfig();
+    if (!config) {
+        throw new Error("LEMINAI_API_KEY must be configured to deliver member activation OTPs");
+    }
+    await sendTemplate(
+        config,
+        "member_account_activation_otp",
+        normalizeWhatsAppRecipient(phone),
+        [code],
+    );
 }
 
 async function markSkipped(
