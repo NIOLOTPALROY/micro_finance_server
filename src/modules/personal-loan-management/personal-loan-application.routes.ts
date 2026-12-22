@@ -831,7 +831,17 @@ export async function personalLoanApplicationRoutes(
     }>(
         "/loan-applications",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: async (request, reply) => {
+                const permissions = request.query.loanType === "Group"
+                    ? ["group_loans.read"]
+                    : request.query.loanType === "Personal"
+                      ? ["personal_loans.read"]
+                      : ["personal_loans.read", "group_loans.read"];
+                for (const permission of permissions) {
+                    await requirePermission(permission)(request, reply);
+                    if (reply.sent) return;
+                }
+            },
             schema: {
                 tags: ["Personal loan applications"],
                 summary: "List filtered personal and group loan applications",
@@ -1039,7 +1049,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.post<{ Params: { id: string }; Body: PersonalLoanDisbursementRejectionBody }>(
         "/personal-loan-applications/:id/disbursement-rejection",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            preHandler: [authenticate, requirePermission("personal_loans.disburse")],
             schema: {
                 tags: ["Personal loan applications"],
                 summary: "Reject a personal loan disbursement",
@@ -1069,7 +1079,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.post<{ Params: { id: string }; Body: PersonalLoanDisbursementBody }>(
         "/personal-loan-applications/:id/disburse",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            preHandler: [authenticate, requirePermission("personal_loans.disburse")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "Approve and disburse a personal loan",
@@ -1127,7 +1137,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.get<{ Querystring: PersonalLoanCollectionQuerystring }>(
         "/personal-loan-collections",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("collections.read")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "List personal loan installments for collection",
@@ -1157,7 +1167,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.get<{ Querystring: { from_date?: string; to_date?: string; page?: number; limit?: number } }>(
         "/personal-loan-repayments",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("collections.read")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "List recorded personal loan repayments",
@@ -1247,7 +1257,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.post<{ Params: { id: string }; Body: PersonalLoanRepaymentBody }>(
         "/personal-loan-accounts/:id/repayments",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            preHandler: [authenticate, requirePermission("collections.record")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "Record a personal loan repayment",
@@ -1276,7 +1286,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.get(
         "/personal-loan-upi-payments",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            preHandler: [authenticate, requirePermission("personal_loans.upi_claims.review")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "List pending member UPI payment claims",
@@ -1290,7 +1300,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.post<{ Params: { id: string } }>(
         "/personal-loan-upi-payments/:id/verify",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            preHandler: [authenticate, requirePermission("personal_loans.upi_claims.review")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "Verify a member UPI payment claim",
@@ -1320,7 +1330,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.post<{ Params: { id: string }; Body: { reason: string } }>(
         "/personal-loan-upi-payments/:id/reject",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            preHandler: [authenticate, requirePermission("personal_loans.upi_claims.review")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "Reject a member UPI payment claim",

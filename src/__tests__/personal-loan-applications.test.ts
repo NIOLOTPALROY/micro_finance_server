@@ -4,6 +4,7 @@ import request from "supertest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app";
 import { pool } from "../shared/database/pool";
+import { spyOnPoolQueryPreservingSessions } from "../utils/test/session-aware-pool-query";
 import { PersonalLoanApplicationRepository } from "../modules/personal-loan-management/personal-loan-application.repository";
 import { PersonalLoanAccountRepository } from "../modules/personal-loan-management/personal-loan-account.repository";
 import { PersonalLoanDisbursementProofRepository } from "../modules/personal-loan-management/personal-loan-disbursement-proof.repository";
@@ -256,8 +257,10 @@ describe("Personal loan application API", () => {
   });
 
   it("allows an employee mobile client to list applications and complete a proof upload", async () => {
-    const permissionQuery = vi.spyOn(pool, "query")
-      .mockResolvedValue({ rows: [{}], rowCount: 1 } as never);
+    const permissionQuery = spyOnPoolQueryPreservingSessions(() => ({
+      rows: [{}],
+      rowCount: 1,
+    }));
     const listApplications = vi.spyOn(
       PersonalLoanDisbursementProofRepository,
       "findAgentApplications",
@@ -269,7 +272,7 @@ describe("Personal loan application API", () => {
       id: "00000000-0000-4000-8000-000000000022",
       fileName: "proof.jpg",
       contentType: "image/jpeg",
-      fileSize: 1024,
+      fileSize: 20 * 1024 * 1024,
       status: "Pending Upload" as const,
       uploadedByName: "Agent",
       uploadedAt: null,
@@ -321,6 +324,16 @@ describe("Personal loan application API", () => {
         search: "MEM-0001",
         status: "Pending Disbursement",
       });
+
+      const oversizedUpload = await client
+        .post("/api/mobile/loan-applications/PL-2025-000001/disbursement-proof/upload")
+        .send({
+          fileName: proof.fileName,
+          contentType: proof.contentType,
+          fileSize: 20 * 1024 * 1024 + 1,
+        });
+      expect(oversizedUpload.status).toBe(400);
+      expect(createUploadUrl).not.toHaveBeenCalled();
 
       const upload = await client
         .post("/api/mobile/loan-applications/PL-2025-000001/disbursement-proof/upload")
@@ -504,10 +517,10 @@ describe("Personal loan application API", () => {
   });
 
   it("lists only active employees for the loan officer dropdown", async () => {
-    const query = vi.spyOn(pool, "query").mockResolvedValue({
+    const query = spyOnPoolQueryPreservingSessions(() => ({
       rows: [{ id: "00000000-0000-4000-8000-000000000004", name: "Loan Officer" }],
       rowCount: 1,
-    } as never);
+    }));
     try {
       const session = await request(app.server)
         .post("/__tests__/admin-session")

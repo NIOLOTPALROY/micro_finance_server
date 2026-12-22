@@ -1,5 +1,6 @@
 import { pool } from "../../shared/database/pool";
 import type { UserRole } from "./auth.types";
+import { normalizeMobileNumber } from "./member-otp-crypto";
 
 export interface User {
   id: string;
@@ -23,8 +24,7 @@ export class AuthUserRepository {
   }
 
   static async findMemberByMobile(mobile: string): Promise<User | undefined> {
-    let digits = mobile.replace(/\D/g, "");
-    if (digits.startsWith("91") && digits.length === 12) digits = digits.slice(2);
+    const digits = normalizeMobileNumber(mobile);
     if (digits.length < 8 || digits.length > 15) return undefined;
     const result = await pool.query(
       `SELECT *
@@ -32,6 +32,23 @@ export class AuthUserRepository {
        JOIN member_personal_information p ON p.user_id = u.id
        WHERE u.role = 'member'
          AND u.member_number IS NOT NULL
+         AND regexp_replace(p.mobile_number, '[^0-9]', '', 'g') IN ($1, '91' || $1)
+       LIMIT 2`,
+      [digits],
+    );
+    if (result.rows.length !== 1) return undefined;
+    return result.rows[0] as User;
+  }
+
+  static async findEmployeeByMobile(mobile: string): Promise<User | undefined> {
+    const digits = normalizeMobileNumber(mobile);
+    if (digits.length < 8 || digits.length > 15) return undefined;
+    const result = await pool.query(
+      `SELECT u.*
+       FROM users u
+       JOIN employee_profiles p ON p.employee_id = u.id
+       WHERE u.role = 'employee'
+         AND u.employee_status = 'active'
          AND regexp_replace(p.mobile_number, '[^0-9]', '', 'g') IN ($1, '91' || $1)
        LIMIT 2`,
       [digits],

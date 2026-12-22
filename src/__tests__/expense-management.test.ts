@@ -3,6 +3,7 @@ import request from "supertest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app";
 import { pool } from "../shared/database/pool";
+import { spyOnPoolQueryPreservingSessions } from "../utils/test/session-aware-pool-query";
 import { ExpenseRepository } from "../modules/expense-management/expense.repository";
 import type { ExpenseRecord } from "../modules/expense-management/expense.types";
 
@@ -209,13 +210,13 @@ describe("expense management", () => {
   });
 
   it("requires expense-approval permission and delegates valid decisions", async () => {
-    const permissionQuery = vi.spyOn(pool, "query").mockResolvedValue({
+    const permissionQuery = spyOnPoolQueryPreservingSessions(() => ({
       rows: [{ "?column?": 1 }],
       command: "SELECT",
       rowCount: 1,
       oid: 0,
       fields: [],
-    } as never);
+    }));
     const decide = vi.spyOn(ExpenseRepository, "decide").mockResolvedValue({
       id: "00000000-0000-4000-8000-000000000010",
       expenseId: expenseRecord.id,
@@ -250,13 +251,13 @@ describe("expense management", () => {
   });
 
   it("rejects approval when the employee lacks the permission", async () => {
-    vi.spyOn(pool, "query").mockResolvedValue({
+    spyOnPoolQueryPreservingSessions(() => ({
       rows: [],
       command: "SELECT",
       rowCount: 0,
       oid: 0,
       fields: [],
-    } as never);
+    }));
     const decide = vi.spyOn(ExpenseRepository, "decide");
     const session = await request(app.server).post("/__tests__/employee-session").send();
     const response = await request(app.server)

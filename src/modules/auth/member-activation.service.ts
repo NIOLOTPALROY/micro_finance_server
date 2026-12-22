@@ -1,8 +1,13 @@
-import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../../shared/database/pool";
 import { sendMemberActivationOtp } from "../whatsapp/whatsapp-notifications";
 import { hashPassword } from "./password";
+import {
+  digestMemberOtp,
+  matchesMemberOtp,
+  normalizeMobileNumber,
+} from "./member-otp-crypto";
 
 interface MemberIdentityRow extends QueryResultRow {
   id: string;
@@ -38,23 +43,6 @@ function otpSecret(): string {
   return secret;
 }
 
-function normalizedMobile(mobile: string): string {
-  const digits = mobile.replace(/\D/g, "");
-  return digits.startsWith("91") && digits.length === 12 ? digits.slice(2) : digits;
-}
-
-function otpDigest(memberId: string, salt: string, code: string): string {
-  return createHmac("sha256", otpSecret())
-    .update(`${memberId}:${salt}:${code}`)
-    .digest("hex");
-}
-
-function matchesOtp(expectedHex: string, actualHex: string): boolean {
-  const expected = Buffer.from(expectedHex, "hex");
-  const actual = Buffer.from(actualHex, "hex");
-  return expected.length === actual.length && timingSafeEqual(expected, actual);
-}
-
 async function findMemberByMobile(
   client: PoolClient,
   mobile: string,
@@ -79,7 +67,7 @@ async function findMemberByMobile(
 
 export async function requestMemberActivationOtp(mobile: string): Promise<void> {
   otpSecret();
-  const digits = normalizedMobile(mobile);
+  const digits = normalizeMobileNumber(mobile);
   if (digits.length < 8 || digits.length > 15) return;
 
   const client = await pool.connect();
@@ -118,7 +106,7 @@ export async function requestMemberActivationOtp(mobile: string): Promise<void> 
 
     code = randomInt(0, 1_000_000).toString().padStart(6, "0");
     const salt = randomBytes(16).toString("hex");
-    const digest = otpDigest(member.id, salt, code);
+    const digest = digestMemberOtp(otpSecret(), member.id, salt, code);
     await client.query(
       `UPDATE member_activation_otps
        SET consumed_at = NOW()
@@ -163,7 +151,7 @@ export async function activateMemberPassword(
   password: string,
 ): Promise<boolean> {
   otpSecret();
-  const digits = normalizedMobile(mobile);
+  const digits = normalizeMobileNumber(mobile);
   if (digits.length < 8 || digits.length > 15) return false;
 
   const client = await pool.connect();
@@ -204,8 +192,13 @@ export async function activateMemberPassword(
       return false;
     }
 
-    const submittedDigest = otpDigest(member.id, otp.code_salt, code);
-    if (!matchesOtp(otp.code_hash, submittedDigest)) {
+    const submittedDigest = digestMemberOtp(
+      otpSecret(),
+      member.id,
+      otp.code_salt,
+      code,
+    );
+    if (!matchesMemberOtp(otp.code_hash, submittedDigest)) {
       await client.query(
         `UPDATE member_activation_otps
          SET attempts = attempts + 1,

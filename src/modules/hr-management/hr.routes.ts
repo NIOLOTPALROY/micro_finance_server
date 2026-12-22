@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { requireRole } from "../auth/auth.middleware";
+import { requirePermission } from "../auth/auth.middleware";
 import { HrRepository } from "./hr.repository";
 import {
   configureHrTemplate,
@@ -111,7 +111,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/hr/templates",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.templates.read"),
       schema: {
         summary: "List HR document templates",
         description: "Returns configuration status for private offer and joining PDF templates.",
@@ -125,7 +125,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateHrTemplateUploadInput }>(
     "/hr/templates/upload",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.templates.manage"),
       schema: {
         summary: "Create a private HR template upload",
         description: "Creates a size-limited presigned POST to the private HR template prefix.",
@@ -164,7 +164,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: SaveHrTemplateInput }>(
     "/hr/templates",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.templates.manage"),
       schema: {
         summary: "Configure an uploaded HR template",
         description: "Verifies the uploaded private PDF, saves configured field placements, and regenerates employee offer and joining documents when both templates are configured. Uploaded PDFs do not need pre-existing AcroForm fields. Supported employee data fields include employee_name, first_name, last_name, employee_id, email, mobile_number, joining_date, department, designation, branch_name, reporting_manager, employment_type, probation_period, bank_name, bank_branch_name, bank_account_holder_name, bank_account_number, bank_account_type, bank_ifsc_code, issue_date, basic_salary, and monthly_salary.",
@@ -212,7 +212,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/hr/offer-letters",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.offer_letters.read"),
       schema: {
         summary: "List offer letters",
         description: "Lists offer letters with their branch, status, and candidate details.",
@@ -226,7 +226,10 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateOfferLetterInput }>(
     "/hr/offer-letters",
     {
-      preHandler: requireRole("admin"),
+      preHandler: [
+        requirePermission("hr.offer_letters.create"),
+        requirePermission("branches.read"),
+      ],
       schema: {
         summary: "Create an offer letter",
         tags: ["HR workflows"],
@@ -253,7 +256,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: IdParams; Body: OfferLetterStatusInput }>(
     "/hr/offer-letters/:id/status",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.offer_letters.update"),
       schema: {
         summary: "Update offer letter status",
         tags: ["HR workflows"],
@@ -282,7 +285,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/hr/joining-letters",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.joining_letters.read"),
       schema: {
         summary: "List joining letters",
         tags: ["HR workflows"],
@@ -295,7 +298,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: { employee_id: string; issue_date: string; joining_date: string } }>(
     "/hr/joining-letters",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.joining_letters.create"),
       schema: {
         summary: "Issue a joining letter",
         tags: ["HR workflows"],
@@ -327,7 +330,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: IdParams; Body: JoiningLetterStatusInput }>(
     "/hr/joining-letters/:id/status",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.joining_letters.update"),
       schema: {
         summary: "Acknowledge a joining letter",
         tags: ["HR workflows"],
@@ -353,7 +356,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: MonthQuery }>(
     "/hr/attendance",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.attendance.read"),
       schema: {
         summary: "List monthly attendance",
         tags: ["HR workflows"],
@@ -367,7 +370,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.put<{ Body: UpsertAttendanceInput }>(
     "/hr/attendance",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.attendance.manage"),
       schema: {
         summary: "Mark or update employee attendance",
         description: "Creates or replaces the attendance entry for one employee and date.",
@@ -394,7 +397,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/hr/leave-requests",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.leave_requests.read"),
       schema: {
         summary: "List leave requests",
         tags: ["HR workflows"],
@@ -407,7 +410,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateLeaveRequestInput }>(
     "/hr/leave-requests",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.leave_requests.create"),
       schema: {
         summary: "Record an employee leave request",
         tags: ["HR workflows"],
@@ -433,7 +436,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: IdParams; Body: ReviewLeaveRequestInput }>(
     "/hr/leave-requests/:id/review",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.leave_requests.review"),
       schema: {
         summary: "Approve or reject a leave request",
         tags: ["HR workflows"],
@@ -467,7 +470,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/hr/salary-records",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.salary_records.read"),
       schema: {
         summary: "List salary records",
         tags: ["HR workflows"],
@@ -480,7 +483,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateSalaryRecordInput }>(
     "/hr/salary-records",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.salary_records.create"),
       schema: {
         summary: "Create a salary record",
         tags: ["HR workflows"],
@@ -507,7 +510,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: IdParams; Body: UpdateSalaryRecordInput }>(
     "/hr/salary-records/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.salary_records.update"),
       schema: {
         summary: "Update a salary record",
         description: "Salary records referenced by generated payroll slips are immutable.",
@@ -538,7 +541,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: MonthQuery }>(
     "/hr/salary-slips",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.salary_slips.read"),
       schema: {
         summary: "List salary slips",
         tags: ["HR workflows"],
@@ -552,7 +555,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateSalarySlipsInput }>(
     "/hr/salary-slips/generate",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.salary_slips.generate"),
       schema: {
         summary: "Generate monthly salary slips",
         description:
@@ -579,7 +582,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: IdParams; Body: UpdateSalarySlipInput }>(
     "/hr/salary-slips/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.salary_slips.update"),
       schema: {
         summary: "Approve or mark a salary slip paid",
         description: "Payment state transitions are draft → approved → paid.",
@@ -606,7 +609,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Querystring: MonthQuery }>(
     "/hr/reports",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("hr.reports.read"),
       schema: {
         summary: "Get monthly HR report",
         tags: ["HR workflows"],

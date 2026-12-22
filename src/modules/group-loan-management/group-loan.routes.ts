@@ -13,7 +13,11 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get(
         "/group-loan-groups/members",
         {
-            preHandler: [authenticate, requirePermission("members.read")],
+            preHandler: [
+                authenticate,
+                requirePermission("members.read"),
+                requirePermission("group_loans.create"),
+            ],
         },
         async () => ({ data: await GroupLoanRepository.listAvailableMembers() }),
     );
@@ -21,7 +25,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get(
         "/group-loan-groups",
         {
-            preHandler: [authenticate, requirePermission("members.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async () => ({ data: await GroupLoanRepository.listGroups() }),
     );
@@ -44,7 +48,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     }>(
         "/group-loan-groups",
         {
-            preHandler: [authenticate, requirePermission("members.create")],
+            preHandler: [authenticate, requirePermission("group_loans.create")],
         },
         async (request, reply) => {
             try {
@@ -62,7 +66,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get<{ Params: { id: string } }>(
         "/group-loan-groups/:id",
         {
-            preHandler: [authenticate, requirePermission("members.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async (request, reply) => {
             const group = await GroupLoanRepository.getGroup(request.params.id);
@@ -74,7 +78,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get(
         "/group-loans",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async () => ({ data: await GroupLoanRepository.listAccounts(false) }),
     );
@@ -82,7 +86,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get(
         "/group-loans/overdue",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async () => ({ data: await GroupLoanRepository.listAccounts(true) }),
     );
@@ -90,7 +94,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get<{ Params: { id: string } }>(
         "/group-loans/:id",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async (request, reply) => {
             const result = await GroupLoanRepository.getAccount(request.params.id);
@@ -111,7 +115,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     }>(
         "/group-loans/:id/repayments",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.update")],
+            preHandler: [authenticate, requirePermission("group_loans.collect")],
             schema: {
                 body: {
                     type: "object",
@@ -147,7 +151,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get(
         "/group-loan-applications",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async () => ({ data: await GroupLoanRepository.listApplications() }),
     );
@@ -155,7 +159,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     app.get<{ Params: { id: string } }>(
         "/group-loan-applications/:id",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            preHandler: [authenticate, requirePermission("group_loans.read")],
         },
         async (request, reply) => {
             const application = await GroupLoanRepository.getApplication(request.params.id);
@@ -181,7 +185,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     }>(
         "/group-loan-applications",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.create")],
+            preHandler: [authenticate, requirePermission("group_loans.create")],
         },
         async (request, reply) => {
             try {
@@ -215,7 +219,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     }>(
         "/group-loan-applications/:id/verify",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.verify")],
+            preHandler: [authenticate, requirePermission("group_loans.verify")],
             schema: {
                 body: {
                     type: "object",
@@ -249,7 +253,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     }>(
         "/group-loan-applications/:id/decision",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            preHandler: [authenticate, requirePermission("group_loans.approve")],
             schema: {
                 summary: "Accept or reject a verified group-loan application",
                 description: "Decisions are allowed only after the application passes verification and reaches Pending Approval.",
@@ -285,7 +289,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
     }>(
         "/group-loan-applications/:id/disburse",
         {
-            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            preHandler: [authenticate, requirePermission("group_loans.disburse")],
             schema: {
                 body: {
                     type: "object",

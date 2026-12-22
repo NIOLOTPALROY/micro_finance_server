@@ -1,12 +1,12 @@
 import type { FastifyInstance } from "fastify";
-import { requireRole } from "../auth/auth.middleware";
+import { requirePermission } from "../auth/auth.middleware";
 import { pool } from "../../shared/database/pool";
 
 export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/dashboard-summary",
     {
-      preHandler: [requireRole("admin", "employee")],
+      preHandler: requirePermission("dashboard.read"),
       schema: {
         summary: "Get persisted dashboard summary",
         tags: ["Dashboard"],

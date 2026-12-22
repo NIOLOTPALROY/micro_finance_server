@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { requirePermission, requireRole } from "../auth/auth.middleware";
+import { requirePermission } from "../auth/auth.middleware";
 import {
     createExpenseReceiptDownload,
     createExpenseReceiptUpload,
@@ -189,7 +189,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.get(
         "/expense-categories",
         {
-            preHandler: requirePermission("expenses.read"),
+            preHandler: requirePermission("expenses.categories.read"),
             schema: {
                 summary: "List active expense categories",
                 description:
@@ -209,7 +209,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.get(
         "/expense-categories/manage",
         {
-            preHandler: requireRole("admin"),
+            preHandler: requirePermission("expenses.categories.read"),
             schema: {
                 summary: "List all expense categories and budgets",
                 tags: ["Expenses Management"],
@@ -223,7 +223,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.get(
         "/expense-options",
         {
-            preHandler: requirePermission("expenses.read"),
+            preHandler: requirePermission("expenses.create"),
             schema: {
                 summary: "List active expense categories and branches",
                 tags: ["Expenses Management"],
@@ -236,7 +236,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.post<{ Body: ExpenseCategoryInput }>(
         "/expense-categories",
         {
-            preHandler: requireRole("admin"),
+            preHandler: requirePermission("expenses.categories.create"),
             schema: {
                 summary: "Create an expense category and budgets",
                 tags: ["Expenses Management"],
@@ -265,7 +265,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.patch<{ Params: { id: string }; Body: ExpenseCategoryUpdate }>(
         "/expense-categories/:id",
         {
-            preHandler: requireRole("admin"),
+            preHandler: requirePermission("expenses.categories.update"),
             schema: {
                 summary: "Update an expense category and budgets",
                 tags: ["Expenses Management"],
@@ -300,7 +300,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.post<{ Params: { id: string } }>(
         "/expense-categories/:id/deactivate",
         {
-            preHandler: requireRole("admin"),
+            preHandler: requirePermission("expenses.categories.deactivate"),
             schema: {
                 summary: "Deactivate an expense category",
                 tags: ["Expenses Management"],
@@ -364,7 +364,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.get<{ Querystring: { search?: string } }>(
         "/recurring-expenses",
         {
-            preHandler: requirePermission("expenses.read"),
+            preHandler: requirePermission("expenses.recurring.read"),
             schema: {
                 summary: "List recurring expense schedules",
                 tags: ["Expenses Management"],
@@ -382,7 +382,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.post<{ Body: RecurringExpenseInput }>(
         "/recurring-expenses",
         {
-            preHandler: requirePermission("expenses.create"),
+            preHandler: requirePermission("expenses.recurring.create"),
             schema: {
                 summary: "Create a recurring expense schedule",
                 description: "Creates a schedule only. It never approves or pays an expense; a due schedule must be manually generated into a Pending draft.",
@@ -407,7 +407,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.patch<{ Params: { id: string }; Body: { status: RecurringExpenseStatus } }>(
         "/recurring-expenses/:id",
         {
-            preHandler: requirePermission("expenses.update"),
+            preHandler: requirePermission("expenses.recurring.update"),
             schema: {
                 summary: "Pause or resume a recurring expense schedule",
                 tags: ["Expenses Management"],
@@ -430,7 +430,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.post<{ Params: { id: string } }>(
         "/recurring-expenses/:id/generate-draft",
         {
-            preHandler: requirePermission("expenses.create"),
+            preHandler: requirePermission("expenses.recurring.create"),
             schema: {
                 summary: "Generate a Pending expense draft from a due schedule",
                 description: "Requires an active due schedule. Creates a Pending expense, advances the next due date, and does not approve or pay the draft.",
@@ -641,7 +641,7 @@ export async function expenseManagementRoutes(app: FastifyInstance): Promise<voi
     app.post<{ Params: ExpenseIdParams; Body: ExpensePaymentInput }>(
         "/expenses/:id/payments",
         {
-            preHandler: requirePermission("expenses.approve"),
+            preHandler: requirePermission("expenses.pay"),
             schema: {
                 summary: "Record a payment against an approved expense",
                 description: "Adds an immutable payment entry and updates the paid balance atomically. Payments cannot exceed the approved outstanding amount.",

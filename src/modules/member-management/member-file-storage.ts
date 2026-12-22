@@ -141,10 +141,10 @@ function getStorageConfig(): StorageConfig {
     uploadExpiresIn: expirationSetting("AWS_S3_UPLOAD_URL_TTL_SECONDS"),
     downloadExpiresIn: expirationSetting("AWS_S3_DOWNLOAD_URL_TTL_SECONDS"),
     maxBytes: {
-      image: positiveIntegerSetting("AWS_S3_MAX_IMAGE_BYTES", 5 * 1024 * 1024),
+      image: positiveIntegerSetting("AWS_S3_MAX_IMAGE_BYTES", 20 * 1024 * 1024),
       document: positiveIntegerSetting(
         "AWS_S3_MAX_DOCUMENT_BYTES",
-        10 * 1024 * 1024,
+        20 * 1024 * 1024,
       ),
     },
     client: cachedClient.client,

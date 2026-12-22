@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { requireRole } from "../auth/auth.middleware";
+import { requirePermission } from "../auth/auth.middleware";
 import { BranchRepository } from "./branch.repository";
 import {
   branchErrorResponseSchema,
@@ -20,7 +20,7 @@ export async function branchRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateBranchInput }>(
     "/branches",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("branches.create"),
       schema: {
         summary: "Create a branch",
         description:
@@ -52,7 +52,7 @@ export async function branchRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/branches",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("branches.read"),
       schema: {
         summary: "List branches",
         description:
@@ -71,7 +71,7 @@ export async function branchRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: BranchIdParams }>(
     "/branches/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("branches.read"),
       schema: {
         summary: "Get a branch",
         description: "Returns one branch by its UUID, including its active and default state.",
@@ -98,7 +98,7 @@ export async function branchRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: BranchIdParams; Body: UpdateBranchInput }>(
     "/branches/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("branches.update"),
       schema: {
         summary: "Update a branch",
         description:
@@ -135,7 +135,7 @@ export async function branchRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: BranchIdParams }>(
     "/branches/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("branches.deactivate"),
       schema: {
         summary: "Delete (deactivate) a branch",
         description:
