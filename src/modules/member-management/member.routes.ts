@@ -347,7 +347,7 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
     app.delete<{ Params: MemberIdParams }>(
         "/members/:id",
         {
-            preHandler: requireRole("admin"),
+            preHandler: requirePermission("members.deactivate"),
             schema: {
                 summary: "Permanently delete a member",
                 description:

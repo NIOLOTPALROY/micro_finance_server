@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import request from "supertest";
 import type { FastifyInstance } from "fastify";
-import { pool } from "../shared/database/pool";
 import { buildApp } from "../app";
 import { requirePermission } from "../modules/auth/auth.middleware";
 import { EmployeeRepository } from "../modules/employee-management/employee.repository";
 import { HrTemplateStorageError } from "../modules/hr-management/hr-template-storage";
+import { spyOnPoolQueryPreservingSessions } from "../utils/test/session-aware-pool-query";
 import type {
   Employee,
   EmployeeSummary,
@@ -161,6 +161,44 @@ describe("Employee management", () => {
       .set("Cookie", sessionCookie(employeeSession))
       .send(employeeInput);
     expect(denied.status).toBe(403);
+  });
+
+  it("requires module, branch-read, and permission-management grants to create employees", async () => {
+    const permissionResults = [
+      { rows: [{}], rowCount: 1 },
+      { rows: [{}], rowCount: 1 },
+      { rows: [], rowCount: 0 },
+      { rows: [{}], rowCount: 1 },
+      { rows: [{}], rowCount: 1 },
+      { rows: [{}], rowCount: 1 },
+    ];
+    const query = spyOnPoolQueryPreservingSessions(() => permissionResults.shift());
+    const create = vi
+      .spyOn(EmployeeRepository, "create")
+      .mockResolvedValue(employee);
+    try {
+      const session = await request(app.server)
+        .post("/__tests__/employee-session")
+        .send();
+      const cookie = sessionCookie(session);
+
+      const denied = await request(app.server)
+        .post("/api/employees")
+        .set("Cookie", cookie)
+        .send(employeeInput);
+      expect(denied.status).toBe(403);
+      expect(create).not.toHaveBeenCalled();
+
+      const allowed = await request(app.server)
+        .post("/api/employees")
+        .set("Cookie", cookie)
+        .send(employeeInput);
+      expect(allowed.status).toBe(201);
+      expect(create).toHaveBeenCalledOnce();
+    } finally {
+      query.mockRestore();
+      create.mockRestore();
+    }
   });
 
   it("returns created employee details without exposing the password", async () => {
@@ -341,18 +379,21 @@ describe("Employee management", () => {
   });
 
   it("checks employee permissions against current database grants", async () => {
-    const query = vi.spyOn(pool, "query");
+    let hasPermission = true;
+    const query = spyOnPoolQueryPreservingSessions(() => ({
+      rows: hasPermission ? [{}] : [],
+      rowCount: hasPermission ? 1 : 0,
+    }));
     try {
       const session = await request(app.server)
         .post("/__tests__/employee-session")
         .send();
-      query.mockResolvedValueOnce({ rows: [{}], rowCount: 1 } as never);
       const allowed = await request(app.server)
         .get("/__tests__/member-read")
         .set("Cookie", sessionCookie(session));
       expect(allowed.status).toBe(200);
 
-      query.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
+      hasPermission = false;
       const denied = await request(app.server)
         .get("/__tests__/member-read")
         .set("Cookie", sessionCookie(session));

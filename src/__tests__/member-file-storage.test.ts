@@ -31,8 +31,8 @@ describe("member file storage", () => {
     process.env.AWS_S3_DOCUMENTS_PREFIX = "members/documents";
     process.env.AWS_S3_UPLOAD_URL_TTL_SECONDS = "300";
     process.env.AWS_S3_DOWNLOAD_URL_TTL_SECONDS = "300";
-    process.env.AWS_S3_MAX_IMAGE_BYTES = "5242880";
-    process.env.AWS_S3_MAX_DOCUMENT_BYTES = "10485760";
+    process.env.AWS_S3_MAX_IMAGE_BYTES = "20971520";
+    process.env.AWS_S3_MAX_DOCUMENT_BYTES = "20971520";
     process.env.AWS_ACCESS_KEY_ID = "test-access-key";
     process.env.AWS_SECRET_ACCESS_KEY = "test-secret-key";
     delete process.env.AWS_SESSION_TOKEN;
@@ -49,11 +49,11 @@ describe("member file storage", () => {
     }
   });
 
-  it("creates a private, size-limited presigned image upload", async () => {
+  it("accepts a private image upload at the 20 MiB maximum", async () => {
     const upload = await createMemberFileUpload({
       category: "image",
       content_type: "image/jpeg",
-      content_length: 1024,
+      content_length: 20 * 1024 * 1024,
     });
 
     expect(upload.method).toBe("POST");
@@ -84,7 +84,7 @@ describe("member file storage", () => {
       createMemberFileUpload({
         category: "image",
         content_type: "image/jpeg",
-        content_length: 5 * 1024 * 1024 + 1,
+        content_length: 20 * 1024 * 1024 + 1,
       }),
     ).rejects.toMatchObject({
       name: "MemberFileStorageError",

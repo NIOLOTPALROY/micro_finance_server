@@ -32,7 +32,7 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
 
   app.get(
     "/term-deposits/collectors",
-    { preHandler: [authenticate, requirePermission("personal_loans.read")] },
+    { preHandler: [authenticate, requirePermission("term_deposits.read")] },
     async () => ({ data: await TermDepositRepository.listCollectors() }),
   );
 
@@ -48,7 +48,7 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/term-deposit-accounts",
     {
-      preHandler: [authenticate, requirePermission("personal_loans.read")],
+      preHandler: [authenticate, requirePermission("term_deposits.read")],
       schema: {
         querystring: {
           type: "object",
@@ -94,7 +94,7 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/term-deposit-accounts",
     {
-      preHandler: [authenticate, requirePermission("personal_loans.create")],
+      preHandler: [authenticate, requirePermission("term_deposits.create")],
       schema: {
         body: {
           type: "object",
@@ -142,7 +142,7 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
 
   app.get<{ Params: { id: string } }>(
     "/term-deposit-accounts/:id",
-    { preHandler: [authenticate, requirePermission("personal_loans.read")] },
+    { preHandler: [authenticate, requirePermission("term_deposits.read")] },
     async (request, reply) => {
       const result = await TermDepositRepository.getAccount(request.params.id);
       if (!result) return reply.status(404).send({ error: "RD account not found." });
@@ -160,7 +160,7 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/term-deposit-accounts/:id/collections",
     {
-      preHandler: [authenticate, requirePermission("personal_loans.update")],
+      preHandler: [authenticate, requirePermission("term_deposits.collect")],
       schema: {
         body: {
           type: "object",
@@ -194,7 +194,7 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
   }>(
     "/term-deposit-accounts/:id/closure",
     {
-      preHandler: [authenticate, requirePermission("personal_loans.update")],
+      preHandler: [authenticate, requirePermission("term_deposits.close")],
       schema: {
         body: {
           type: "object",

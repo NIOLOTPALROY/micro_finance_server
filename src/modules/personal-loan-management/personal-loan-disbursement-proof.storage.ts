@@ -131,11 +131,11 @@ function getStorageConfig(): StorageConfig {
   }
   const maxBytes = positiveInteger(
     "AWS_S3_MAX_PERSONAL_LOAN_PROOF_BYTES",
-    10 * 1024 * 1024,
+    20 * 1024 * 1024,
   );
-  if (maxBytes > 10 * 1024 * 1024) {
+  if (maxBytes > 20 * 1024 * 1024) {
     throw new PersonalLoanProofStorageError(
-      "AWS_S3_MAX_PERSONAL_LOAN_PROOF_BYTES must not exceed 10485760",
+      "AWS_S3_MAX_PERSONAL_LOAN_PROOF_BYTES must not exceed 20971520",
       503,
     );
   }

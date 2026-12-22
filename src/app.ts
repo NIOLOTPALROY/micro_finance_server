@@ -18,6 +18,7 @@ import { registerCompanyManagementModule } from "./modules/company-management";
 import { registerReportsModule } from "./modules/reports";
 import { groupLoanRoutes } from "./modules/group-loan-management/group-loan.routes";
 import { termDepositRoutes } from "./modules/term-deposit-management";
+import { createPostgresSessionStore } from "./shared/database/postgres-session-store";
 import { registerSwagger } from "./shared/plugins/swagger";
 
 // Extend Fastify session with custom properties
@@ -32,6 +33,13 @@ declare module "@fastify/session" {
 
 export async function buildApp() {
     const isProduction = process.env.NODE_ENV === "production";
+    const configuredSessionSecret = process.env.SESSION_SECRET?.trim();
+    if (isProduction && !configuredSessionSecret) {
+        throw new Error("SESSION_SECRET must be configured in production.");
+    }
+    if (configuredSessionSecret && configuredSessionSecret.length < 32) {
+        throw new Error("SESSION_SECRET must contain at least 32 characters.");
+    }
     const allowedOrigins = new Set(
         (process.env.CORS_ALLOWED_ORIGINS
             ?? (isProduction ? "" : "http://localhost:5173,http://127.0.0.1:5173"))
@@ -47,6 +55,12 @@ export async function buildApp() {
         trustProxy: true,
         requestTimeout: 10_000,
         keepAliveTimeout: 5_000,
+    });
+    const sessionStore = createPostgresSessionStore((error) => {
+        app.log.error({ err: error }, "Failed to prune expired sessions");
+    });
+    app.addHook("onClose", async () => {
+        sessionStore.close();
     });
 
     await app.register(fastifyCors, {
@@ -71,7 +85,7 @@ export async function buildApp() {
 
     await app.register(fastifyMultipart, {
         limits: {
-            fileSize: 10 * 1024 * 1024,
+            fileSize: 20 * 1024 * 1024,
             files: 1,
             fields: 0,
             parts: 1,
@@ -81,13 +95,11 @@ export async function buildApp() {
     // Register cookie plugin (required for session)
     await app.register(fastifyCookie);
 
-    // Register session plugin with encrypted cookie storage
-    // Session data is stored in the cookie (signed/encrypted by Fastify)
-    // No external session store needed - scales well for most use cases
+    // Sessions must be shared across API instances and survive process restarts.
     await app.register(fastifySession, {
-        secret:
-            process.env.SESSION_SECRET ??
-            "change-me-in-production-secret-key-min-32-chars",
+        secret: configuredSessionSecret ?? "change-me-in-development-secret-key-min-32-chars",
+        store: sessionStore,
+        rolling: true,
         cookie: {
             secure: isProduction,
             httpOnly: true,

@@ -8,7 +8,7 @@ onboarding and future lending workflows can grow independently.
 
 The backend currently provides:
 
-- **Authentication** for staff and member users using cookie-based sessions.
+- **Authentication** for staff and member users using PostgreSQL-backed cookie sessions.
 - **Employee management** for admin-created employee accounts with individual
   permissions for member and member-file operations, encrypted bank details,
   and generated HR letters.
@@ -151,7 +151,10 @@ reference and interactive documentation at `http://localhost:3001/docs`.
 
 Do not commit `.env` or include credentials in a container image. For
 production, use managed PostgreSQL, provide AWS credentials through an IAM
-role, and configure HTTPS and a strong `SESSION_SECRET`.
+role, and configure HTTPS and a strong `SESSION_SECRET`. Keep the same
+`SESSION_SECRET` on every API instance and across deployments; changing it
+invalidates existing session cookies. Sessions are stored in PostgreSQL and
+expire after 24 hours of inactivity.
 
 For pushes to `main`, CI verifies the code, publishes a commit-tagged Docker
 image to GHCR, then deploys that exact image to EC2 over SSH. Configure the
@@ -173,7 +176,7 @@ and create a development-only environment file at
 | Variable | Description | Default |
 | --- | --- | --- |
 | `DATABASE_URL` | Full PostgreSQL connection string, including host, port, database, and credentials | Required |
-| `SESSION_SECRET` | Secret used to sign session cookies | Development fallback |
+| `SESSION_SECRET` | Stable secret used to sign session cookies (at least 32 characters) | Development fallback; required in production |
 | `MEMBER_DATA_ENCRYPTION_KEY` | 32-byte hex key for sensitive member and employee bank data | Required for sensitive data |
 | `AWS_REGION` | AWS region containing the S3 bucket | Required for S3 file storage |
 | `AWS_S3_BUCKET` | Private S3 bucket name | Required for S3 file storage |
@@ -181,11 +184,13 @@ and create a development-only environment file at
 | `AWS_S3_DOCUMENTS_PREFIX` | S3 key prefix for member documents | `members/documents` |
 | `AWS_S3_UPLOAD_URL_TTL_SECONDS` | Lifetime of signed upload forms | `300` |
 | `AWS_S3_DOWNLOAD_URL_TTL_SECONDS` | Lifetime of signed download URLs | `300` |
-| `AWS_S3_MAX_IMAGE_BYTES` | Maximum image size | `5242880` |
-| `AWS_S3_MAX_DOCUMENT_BYTES` | Maximum document size | `10485760` |
+| `AWS_S3_MAX_IMAGE_BYTES` | Maximum image size | `20971520` |
+| `AWS_S3_MAX_DOCUMENT_BYTES` | Maximum document size | `20971520` |
 | `AWS_S3_HR_TEMPLATES_PREFIX` | Private HR PDF template prefix | `hr/templates` |
 | `AWS_S3_HR_DOCUMENTS_PREFIX` | Private generated employee document prefix | `hr/employee-documents` |
-| `AWS_S3_MAX_HR_PDF_BYTES` | Maximum template or generated PDF size | `10485760` |
+| `AWS_S3_MAX_HR_PDF_BYTES` | Maximum template or generated PDF size | `20971520` |
+| `AWS_S3_MAX_PERSONAL_LOAN_PROOF_BYTES` | Maximum personal loan proof image size | `20971520` |
+| `AWS_S3_MAX_EXPENSE_RECEIPT_BYTES` | Maximum expense receipt size | `20971520` |
 | `PORT` | HTTP port | `3001` |
 | `HOST` | Address to bind the server to | `0.0.0.0` |
 | `NODE_ENV` | Runtime environment | `development` |
@@ -342,21 +347,27 @@ expose nullable `applicationDecision`, `applicationDecisionByName`,
 `disbursementDecisionNote` audit fields. A completed photo proof is required
 before the second-stage approval can create an account.
 
-The employee mobile workflow uses the existing cookie-based employee login:
+The mobile app has separate member and agent sign-in flows:
 
-1. `POST /api/auth/login` with employee credentials and retain the session
-   cookie using a React Native cookie manager.
-2. `GET /api/mobile/loan-applications?page=1&limit=20` to browse applications.
+1. Members request a WhatsApp code with
+   `POST /api/auth/member-login/request` and sign in with
+   `POST /api/auth/member-login/verify`. Codes expire after 10 minutes, allow
+   five attempts, and are limited to three requests per hour with a 60-second
+   cooldown. Members must have WhatsApp communication consent.
+2. Agents sign in with their registered employee mobile number and password
+   using `POST /api/auth/agent/login`.
+3. Retain the HttpOnly session cookie using a React Native cookie manager.
+   Agents can use `GET /api/mobile/loan-applications?page=1&limit=20` to browse applications.
    The endpoint supports `search` and `status` filters and returns pagination
    metadata. Use `GET /api/personal-loan-applications/{id}` for full details.
-3. `POST /api/mobile/loan-applications/{id}/disbursement-proof/upload-image`
+4. `POST /api/mobile/loan-applications/{id}/disbursement-proof/upload-image`
    using `multipart/form-data` with one image part named `file`. The API
    validates, stores, verifies, and registers the image in private S3 storage.
-4. Loan reviewers use
+5. Loan reviewers use
    `GET /api/personal-loan-applications/{id}/disbursement-proof` to view the
    current proof through a short-lived private S3 URL before approving.
 
-Proof images are limited to JPEG, PNG, or WebP up to 10 MiB. They are uploaded
+Proof images are limited to JPEG, PNG, or WebP up to 20 MiB. They are uploaded
 through the authenticated API to the private S3 bucket, checked for size,
 encryption, and image signature, then copied to a separate verified key. The
 mobile client does not need S3 CORS access. Configure an S3 lifecycle rule to
@@ -367,8 +378,7 @@ expire uncompleted objects under the `pending/` proof prefix.
 Migrations are in `src/db/migrations/`:
 
 1. `001_create_users_table.sql` — staff/user accounts.
-2. `002_create_session_table.sql` — session table schema (the current
-   application session configuration uses cookie-based sessions).
+2. `002_create_session_table.sql` — PostgreSQL-backed session storage.
 3. `003_create_members_table.sql` — member personal information and
    created/updated-by references (legacy schema).
 4. `004_expand_member_registration.sql` — default branch, complete registration
