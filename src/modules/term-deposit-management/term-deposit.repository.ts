@@ -509,7 +509,7 @@ export class TermDepositRepository {
            AND ($3 = '' OR ($3 = 'Open' AND status IN ('Active', 'Overdue'))
                 OR ($3 = 'Maturity' AND status IN ('Active', 'Overdue', 'Matured'))
                 OR status = $3)
-           AND ($4 = '' OR member_id = $4)
+           AND ($4::uuid IS NULL OR member_id = $4::uuid)
        ),
        summary AS (
          SELECT COUNT(*) AS total,
@@ -550,7 +550,7 @@ export class TermDepositRepository {
         query.search?.trim() ?? "",
         query.branch ?? "",
         query.status ?? "",
-        query.memberId ?? "",
+        query.memberId?.trim() || null,
         query.limit,
         (query.page - 1) * query.limit,
       ],

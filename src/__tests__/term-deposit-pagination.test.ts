@@ -50,6 +50,7 @@ describe("RD account pagination", () => {
     const call = query.mock.calls[0];
     expect(call?.[0]).toContain("LIMIT $5 OFFSET $6");
     expect(call?.[0]).toContain("json_agg");
+    expect(call?.[0]).toContain("($4::uuid IS NULL OR member_id = $4::uuid)");
     expect(call?.[1]).toEqual([
       "rd-001",
       "Central",
@@ -58,5 +59,27 @@ describe("RD account pagination", () => {
       25,
       25,
     ]);
+  });
+
+  it("passes a null UUID filter when no member is selected", async () => {
+    const query = vi.spyOn(pool, "query").mockResolvedValue({
+      rows: [{
+        data: [],
+        total: "0",
+        total_accounts: "0",
+        active_count: "0",
+        overdue_count: "0",
+        matured_count: "0",
+        maturing_soon_count: "0",
+        annualized_deposits: "0",
+        portfolio_value: "0",
+        branches: [],
+      }],
+      rowCount: 1,
+    } as never);
+
+    await TermDepositRepository.listAccounts({ page: 1, limit: 25 });
+
+    expect(query.mock.calls[0]?.[1]).toEqual(["", "", "", null, 25, 0]);
   });
 });
