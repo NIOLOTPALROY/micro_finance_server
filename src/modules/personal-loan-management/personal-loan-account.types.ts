@@ -27,12 +27,15 @@ export interface PersonalLoanAccountSummary {
   payment: number;
   due: number;
   status: "Active" | "Closed";
-  product: string;
-  purpose: string;
-  guarantor: PersonalLoanGuarantorSummary;
+  product?: string;
+  purpose?: string;
+  guarantor?: PersonalLoanGuarantorSummary;
 }
 
 export interface PersonalLoanAccountDetail extends PersonalLoanAccountSummary {
+  product: string;
+  purpose: string;
+  guarantor: PersonalLoanGuarantorSummary;
   schedule: Array<{
     installmentNumber: number;
     dueDate: string;

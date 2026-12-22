@@ -45,6 +45,20 @@ describe("application security boundaries", () => {
     expect(response.headers["access-control-allow-credentials"]).toBe("true");
   });
 
+  it("allows state-changing requests from an explicitly configured cross-site frontend", async () => {
+    const response = await app.inject({
+      method: "POST",
+      url: "/__tests__/member-session",
+      headers: {
+        origin: "http://localhost:5173",
+        "sec-fetch-site": "cross-site",
+      },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["access-control-allow-origin"]).toBe("http://localhost:5173");
+  });
+
   it("requires an explicit trusted-origin list in production", async () => {
     const previousNodeEnv = process.env.NODE_ENV;
     const previousCorsOrigins = process.env.CORS_ALLOWED_ORIGINS;

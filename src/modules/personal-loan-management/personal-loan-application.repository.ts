@@ -60,6 +60,7 @@ export interface ApplicationRow {
 }
 
 interface ApplicationSummaryRow extends QueryResultRow {
+  total: string | number;
   application_number: string;
   member_number: string;
   status: PersonalLoanApplicationStatus;
@@ -82,6 +83,45 @@ interface ApplicationSummaryRow extends QueryResultRow {
   application_decision_by_name: string | null;
   application_decision_at: Date | null;
   disbursement_proof_status: PersonalLoanApplication["disbursementProofStatus"];
+}
+
+interface UnifiedApplicationSummaryRow extends QueryResultRow {
+  total: string | number;
+  application_number: string;
+  loan_type: "Personal" | "Group";
+  applicant_name: string;
+  member_id: string;
+  mobile_number: string;
+  branch_name: string;
+  requested_amount: string | number;
+  application_date: string;
+  assigned_employee: string;
+  status: PersonalLoanApplicationStatus;
+  submitted_at: Date | null;
+  created_at: Date;
+  verification_status: PersonalLoanApplication["verificationStatus"];
+  verification_officer: string;
+  verification_result: string;
+  current_approval_level: string;
+  assigned_approver: string;
+  application_decision_by_name: string | null;
+  application_decision_at: Date | null;
+  disbursement_proof_status: PersonalLoanApplication["disbursementProofStatus"];
+  application_data: Record<string, unknown> | null;
+  application_data_nonce: Buffer | null;
+  application_data_ciphertext: Buffer | null;
+  application_data_auth_tag: Buffer | null;
+  application_decision: "Accepted" | "Rejected" | null;
+  application_decision_note: string | null;
+  disbursement_decision: "Approved" | "Rejected" | null;
+  disbursement_decision_by_name: string | null;
+  disbursement_decision_at: Date | null;
+  disbursement_decision_note: string | null;
+  internal_notes: string[] | null;
+  activity: PersonalLoanApplicationActivity[] | null;
+  group_name: string | null;
+  group_number: string | null;
+  group_id: string | null;
 }
 
 interface MemberApplicationSnapshot {
@@ -286,7 +326,17 @@ const rowColumns = `
    LIMIT 1) AS disbursement_proof_status`;
 
 export class PersonalLoanApplicationRepository {
-  static async findAllSummaries(): Promise<PersonalLoanApplicationSummary[]> {
+  static async findSummaries(query: {
+    page: number;
+    limit: number;
+    search?: string;
+    branch?: string;
+    status?: string;
+    employee?: string;
+    from?: string;
+    to?: string;
+  }): Promise<{ data: PersonalLoanApplicationSummary[]; total: number }> {
+    const search = query.search?.trim() ?? "";
     const result = await pool.query<ApplicationSummaryRow>(
       `SELECT pa.application_number, pa.member_number, pa.status,
               pa.applicant_name, pa.mobile_number, pa.branch_name,
@@ -300,11 +350,32 @@ export class PersonalLoanApplicationRepository {
               (SELECT proof.status
                FROM personal_loan_disbursement_proofs AS proof
                WHERE proof.application_id = pa.id AND proof.is_current
-               LIMIT 1) AS disbursement_proof_status
+               LIMIT 1) AS disbursement_proof_status,
+              COUNT(*) OVER() AS total
        FROM personal_loan_applications AS pa
-       ORDER BY pa.created_at DESC, pa.application_number DESC`,
+       WHERE ($1 = '' OR pa.application_number ILIKE '%' || $1 || '%'
+              OR pa.applicant_name ILIKE '%' || $1 || '%'
+              OR pa.member_number ILIKE '%' || $1 || '%'
+              OR pa.mobile_number ILIKE '%' || $1 || '%')
+         AND ($2 = '' OR pa.branch_name = $2)
+         AND ($3 = '' OR pa.status = $3)
+         AND ($4 = '' OR pa.assigned_employee = $4)
+         AND ($5::date IS NULL OR pa.application_date >= $5::date)
+         AND ($6::date IS NULL OR pa.application_date <= $6::date)
+       ORDER BY pa.created_at DESC, pa.application_number DESC
+       LIMIT $7 OFFSET $8`,
+      [
+        search,
+        query.branch ?? "",
+        query.status ?? "",
+        query.employee ?? "",
+        query.from ?? null,
+        query.to ?? null,
+        query.limit,
+        (query.page - 1) * query.limit,
+      ],
     );
-    return result.rows.map((row) => ({
+    const data: PersonalLoanApplicationSummary[] = result.rows.map((row) => ({
       id: row.application_number,
       status: row.status,
       submittedAt: (row.submitted_at ?? row.created_at).toISOString(),
@@ -326,6 +397,165 @@ export class PersonalLoanApplicationRepository {
       applicationDate: row.application_date,
       assignedEmployee: row.assigned_employee,
     }));
+    return { data, total: Number(result.rows[0]?.total ?? 0) };
+  }
+
+  static async findUnifiedSummaries(query: {
+    page: number;
+    limit: number;
+    search?: string;
+    branch?: string;
+    status?: string;
+    employee?: string;
+    from?: string;
+    to?: string;
+    loanType?: "Personal" | "Group";
+  }): Promise<{ data: Array<Record<string, unknown>>; total: number }> {
+    const search = query.search?.trim() ?? "";
+    const result = await pool.query<UnifiedApplicationSummaryRow>(
+      `WITH applications AS (
+         SELECT pa.application_number, 'Personal'::text AS loan_type,
+                pa.applicant_name, pa.member_number AS member_id,
+                pa.mobile_number, pa.branch_name, pa.requested_amount,
+                pa.application_date, pa.assigned_employee, pa.status,
+                pa.submitted_at, pa.created_at, pa.verification_status,
+                pa.verification_officer, pa.verification_result,
+                pa.current_approval_level, pa.assigned_approver,
+                pa.application_decision, pa.application_decision_by_name,
+                pa.application_decision_at, pa.application_decision_note,
+                NULL::text AS disbursement_decision,
+                NULL::text AS disbursement_decision_by_name,
+                NULL::timestamptz AS disbursement_decision_at,
+                NULL::text AS disbursement_decision_note,
+                (SELECT proof.status
+                 FROM personal_loan_disbursement_proofs proof
+                 WHERE proof.application_id = pa.id AND proof.is_current
+                 LIMIT 1) AS disbursement_proof_status,
+                pa.internal_notes, NULL::jsonb AS activity,
+                NULL::jsonb AS application_data,
+                pa.application_data_nonce, pa.application_data_ciphertext,
+                pa.application_data_auth_tag,
+                NULL::text AS group_name, NULL::text AS group_number,
+                NULL::text AS group_id,
+                pa.application_number AS search_id
+         FROM personal_loan_applications pa
+         UNION ALL
+         SELECT application.application_number, 'Group'::text AS loan_type,
+                group_row.name AS applicant_name, group_row.id::text AS member_id,
+                COALESCE(application.application_data->>'mobileNumber', '') AS mobile_number,
+                branch.name AS branch_name, application.requested_amount,
+                application.application_date, application.assigned_employee,
+                application.status, application.submitted_at, application.created_at,
+                application.verification_status, application.verification_officer,
+                application.verification_result, application.current_approval_level,
+                application.assigned_approver, application.application_decision,
+                application.application_decision_by_name, application.application_decision_at,
+                application.application_decision_note, application.disbursement_decision,
+                application.disbursement_decision_by_name, application.disbursement_decision_at,
+                application.disbursement_decision_note, NULL::text AS disbursement_proof_status,
+                application.internal_notes, NULL::jsonb AS activity,
+                application.application_data, NULL::bytea AS application_data_nonce,
+                NULL::bytea AS application_data_ciphertext, NULL::bytea AS application_data_auth_tag,
+                group_row.name AS group_name, group_row.group_number, group_row.id::text AS group_id,
+                group_row.group_number || ' ' || group_row.name AS search_id
+         FROM group_loan_applications application
+         JOIN loan_groups group_row ON group_row.id = application.group_id
+         JOIN branches branch ON branch.id = group_row.branch_id
+       ),
+       filtered AS (
+         SELECT *
+         FROM applications
+         WHERE ($1 = '' OR search_id ILIKE '%' || $1 || '%'
+                OR applicant_name ILIKE '%' || $1 || '%'
+                OR member_id ILIKE '%' || $1 || '%'
+                OR mobile_number ILIKE '%' || $1 || '%')
+           AND ($2 = '' OR branch_name = $2)
+           AND ($3 = '' OR status = $3)
+           AND ($4 = '' OR assigned_employee = $4)
+           AND ($5::date IS NULL OR application_date >= $5::date)
+           AND ($6::date IS NULL OR application_date <= $6::date)
+           AND ($7 = '' OR loan_type = $7)
+       ),
+       page AS (
+         SELECT filtered.*, COUNT(*) OVER() AS total
+         FROM filtered
+         ORDER BY created_at DESC, application_number DESC
+         LIMIT $8 OFFSET $9
+       )
+       SELECT page.*,
+              CASE WHEN page.loan_type = 'Group' THEN COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                  'action', activity.action,
+                  'actor', activity.actor_name,
+                  'date', activity.created_at,
+                  'note', activity.note
+                ) ORDER BY activity.created_at)
+                FROM group_loan_application_activity activity
+                JOIN group_loan_applications group_application
+                  ON group_application.id = activity.application_id
+                WHERE group_application.application_number = page.application_number
+              ), '[]'::jsonb) ELSE NULL END AS activity
+       FROM page`,
+      [
+        search,
+        query.branch ?? "",
+        query.status ?? "",
+        query.employee ?? "",
+        query.from ?? null,
+        query.to ?? null,
+        query.loanType ?? "",
+        query.limit,
+        (query.page - 1) * query.limit,
+      ],
+    );
+    const data = result.rows.map((row) => {
+      const details = row.loan_type === "Personal"
+        ? row.application_data_nonce && row.application_data_ciphertext && row.application_data_auth_tag
+          ? decryptApplication({
+            application_data_nonce: row.application_data_nonce,
+            application_data_ciphertext: row.application_data_ciphertext,
+            application_data_auth_tag: row.application_data_auth_tag,
+          })
+          : null
+        : row.application_data;
+      return {
+        ...(row.loan_type === "Group" && details ? details : {}),
+        id: row.application_number,
+        status: row.status,
+        submittedAt: (row.submitted_at ?? row.created_at).toISOString(),
+        verificationStatus: row.verification_status,
+        verificationOfficer: row.verification_officer,
+        verificationResult: row.verification_result,
+        currentApprovalLevel: row.current_approval_level,
+        assignedApprover: row.assigned_approver,
+        applicationDecision: row.application_decision,
+        applicationDecisionByName: row.application_decision_by_name,
+        applicationDecisionAt: row.application_decision_at?.toISOString() ?? null,
+        applicationDecisionNote: row.application_decision_note,
+        disbursementDecision: row.disbursement_decision,
+        disbursementDecisionByName: row.disbursement_decision_by_name,
+        disbursementDecisionAt: row.disbursement_decision_at?.toISOString() ?? null,
+        disbursementDecisionNote: row.disbursement_decision_note,
+        disbursementProofStatus: row.disbursement_proof_status,
+        internalNotes: row.internal_notes ?? [],
+        activity: row.activity ?? [],
+        loanType: row.loan_type,
+        applicantName: row.applicant_name,
+        memberId: row.member_id,
+        mobileNumber: row.mobile_number,
+        branch: row.branch_name,
+        requestedAmount: Number(row.requested_amount),
+        purpose: row.loan_type === "Personal" ? details?.purpose : row.application_data?.purpose,
+        applicationDate: row.application_date,
+        assignedEmployee: row.assigned_employee,
+        ...(row.loan_type === "Group" ? {
+          groupName: row.group_name,
+          groupNumber: row.group_number,
+          groupId: row.group_id,
+        } : {}),
+      };
+    });
+    return { data, total: Number(result.rows[0]?.total ?? 0) };
   }
 
   static async findById(applicationNumber: string): Promise<PersonalLoanApplication | null> {

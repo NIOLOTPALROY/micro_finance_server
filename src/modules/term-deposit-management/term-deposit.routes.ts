@@ -37,7 +37,14 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.get<{
-    Querystring: { search?: string; branch?: string; status?: string };
+    Querystring: {
+      search?: string;
+      branch?: string;
+      status?: string;
+      memberId?: string;
+      page?: number;
+      limit?: number;
+    };
   }>(
     "/term-deposit-accounts",
     {
@@ -48,18 +55,19 @@ export async function termDepositRoutes(app: FastifyInstance): Promise<void> {
           properties: {
             search: { type: "string", maxLength: 100 },
             branch: { type: "string", maxLength: 150 },
-            status: { type: "string", enum: ["", "Active", "Overdue", "Matured", "Closed", "Draft"] },
+            status: { type: "string", enum: ["", "Active", "Overdue", "Matured", "Closed", "Draft", "Open", "Maturity"] },
+            memberId: { type: "string", format: "uuid" },
+            page: { type: "integer", minimum: 1, default: 1 },
+            limit: { type: "integer", minimum: 1, maximum: 100, default: 25 },
           },
           additionalProperties: false,
         },
       },
     },
-    async (request) => ({
-      data: await TermDepositRepository.listAccounts(
-        request.query.search,
-        request.query.branch,
-        request.query.status,
-      ),
+    async (request) => TermDepositRepository.listAccounts({
+      ...request.query,
+      page: request.query.page ?? 1,
+      limit: request.query.limit ?? 25,
     }),
   );
 

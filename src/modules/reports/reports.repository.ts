@@ -657,46 +657,54 @@ export class ReportsRepository {
     const reportSql = spec.sql
       .replaceAll("$$from$$", "$1")
       .replaceAll("$$to$$", "$2");
-    const cte = `WITH report_rows AS (${reportSql})`;
-
-    const totalResult = await pool.query<{ total: string }>(
-      `${cte} SELECT COUNT(*)::text AS total FROM report_rows r ${filtered.sql}`,
-      [...baseValues, ...filtered.values],
-    );
-    const total = Number(totalResult.rows[0]?.total ?? 0);
-
     const summarySelection = Object.entries(spec.summary)
       .map(([key, expression]) => `${expression} AS "${key}"`)
       .join(", ");
-    const summaryResult = await pool.query<QueryResultRow>(
-      `${cte} SELECT ${summarySelection} FROM report_rows r ${filtered.sql}`,
-      [...baseValues, ...filtered.values],
+    const values = [...baseValues, ...filtered.values, limit, (page - 1) * limit];
+    const limitParam = `$${baseValues.length + filtered.values.length + 1}`;
+    const offsetParam = `$${baseValues.length + filtered.values.length + 2}`;
+    const result = await pool.query<{
+      total: string;
+      summary: QueryResultRow;
+      data: Array<Record<string, unknown>>;
+    }>(
+      `WITH report_rows AS (${reportSql}),
+       filtered_rows AS (
+         SELECT r.* FROM report_rows r ${filtered.sql}
+       ),
+       report_summary AS (
+         SELECT COUNT(*)::text AS total, ${summarySelection}
+         FROM filtered_rows r
+       ),
+       report_page AS (
+         SELECT r.*
+         FROM filtered_rows r
+         ORDER BY r."${sortBy}" ${sortOrder} NULLS LAST, r."id" ASC
+         LIMIT ${limitParam} OFFSET ${offsetParam}
+       )
+       SELECT report_summary.total,
+              to_jsonb(report_summary) - 'total' AS summary,
+              COALESCE(
+                (SELECT jsonb_agg(to_jsonb(r) ORDER BY r."${sortBy}" ${sortOrder} NULLS LAST, r."id" ASC)
+                 FROM report_page r),
+                '[]'::jsonb
+              ) AS data
+       FROM report_summary`,
+      values,
     );
-    const rawSummary = summaryResult.rows[0] ?? {};
+    const row = result.rows[0];
+    const rawSummary = row?.summary ?? {};
     const summary = Object.fromEntries(
       Object.entries(rawSummary)
         .filter(([, value]) => isReportValue(value))
         .map(([key, value]) => [key, toReportValue(value)]),
     );
-
-    const values = [...baseValues, ...filtered.values, limit, (page - 1) * limit];
-    const limitParam = `$${baseValues.length + filtered.values.length + 1}`;
-    const offsetParam = `$${baseValues.length + filtered.values.length + 2}`;
-    const dataResult = await pool.query<{ row: Record<string, unknown> }>(
-      `${cte}
-       SELECT to_jsonb(r) AS row
-       FROM report_rows r
-       ${filtered.sql}
-       ORDER BY r."${sortBy}" ${sortOrder} NULLS LAST, r."id" ASC
-       LIMIT ${limitParam} OFFSET ${offsetParam}`,
-      values,
-    );
-    const data = dataResult.rows.map(({ row }) =>
+    const data = (row?.data ?? []).map((dataRow) =>
       Object.fromEntries(
-        Object.entries(row).filter(([, value]) => isReportValue(value)),
+        Object.entries(dataRow).filter(([, value]) => isReportValue(value)),
       ) as Record<string, string | number>,
     );
-    return { summary, data, pagination: { page, limit, total } };
+    return { summary, data, pagination: { page, limit, total: Number(row?.total ?? 0) } };
   }
 }
 

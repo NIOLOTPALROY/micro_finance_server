@@ -163,7 +163,7 @@ describe("Personal loan application API", () => {
     expect(officers?.summary).toContain("loan officers");
     expect(JSON.stringify(officers?.responses)).toContain("employees");
     expect(list?.summary).toBe("List personal loan applications");
-    expect(list?.description).toContain("summary fields");
+    expect(list?.description).toContain("server-side pagination");
     expect(getApplication?.summary).toBe("Get a personal loan application");
     expect(JSON.stringify(getApplication?.responses)).toContain("applicationDecisionAt");
     expect(JSON.stringify(list?.responses)).toContain("verificationStatus");
@@ -210,6 +210,49 @@ describe("Personal loan application API", () => {
     expect(repayment?.summary).toBe("Record a personal loan repayment");
     expect(JSON.stringify(account?.responses)).toContain("schedule");
     expect(JSON.stringify(repayment)).toContain("paymentMethod");
+  });
+
+  it("returns filtered account pages without decrypted application fields", async () => {
+    const findAll = vi.spyOn(PersonalLoanAccountRepository, "findAll").mockResolvedValue({
+      data: [{
+        id: "PLA-2025-000001",
+        applicationId: "PL-2025-000001",
+        memberRecordId: "00000000-0000-4000-8000-000000000003",
+        memberId: "MEM-0001",
+        customerName: "Test Member",
+        mobileNumber: "9000000000",
+        branch: "Central",
+        loanDate: "2025-01-15",
+        amount: 10000,
+        interest: 1200,
+        payable: 11200,
+        payment: 0,
+        due: 11200,
+        status: "Active",
+      }],
+      total: 41,
+    });
+
+    try {
+      const client = request.agent(app.server);
+      await client.post("/__tests__/admin-session").send();
+      const response = await client.get(
+        "/api/personal-loan-accounts?page=2&limit=10&search=MEM-0001&status=Active",
+      );
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({ total: 41, page: 2, limit: 10 });
+      expect(response.body.data[0]).not.toHaveProperty("purpose");
+      expect(response.body.data[0]).not.toHaveProperty("guarantor");
+      expect(findAll).toHaveBeenCalledWith({
+        page: 2,
+        limit: 10,
+        search: "MEM-0001",
+        status: "Active",
+      });
+    } finally {
+      findAll.mockRestore();
+    }
   });
 
   it("allows an employee mobile client to list applications and complete a proof upload", async () => {
@@ -494,9 +537,9 @@ describe("Personal loan application API", () => {
     const create = vi
       .spyOn(PersonalLoanApplicationRepository, "create")
       .mockResolvedValue(savedApplication);
-    const findAllSummaries = vi
-      .spyOn(PersonalLoanApplicationRepository, "findAllSummaries")
-      .mockResolvedValue([listedApplication]);
+    const findSummaries = vi
+      .spyOn(PersonalLoanApplicationRepository, "findSummaries")
+      .mockResolvedValue({ data: [listedApplication], total: 1 });
     const findById = vi
       .spyOn(PersonalLoanApplicationRepository, "findById")
       .mockResolvedValue(savedApplication);
@@ -531,7 +574,8 @@ describe("Personal loan application API", () => {
       expect(listed.body.data[0]).not.toHaveProperty("guarantor");
       expect(listed.body.data[0]).not.toHaveProperty("loan");
       expect(listed.body.data[0]).not.toHaveProperty("documents");
-      expect(findAllSummaries).toHaveBeenCalledOnce();
+      expect(listed.body).toMatchObject({ page: 1, limit: 8, total: 1 });
+      expect(findSummaries).toHaveBeenCalledWith({ page: 1, limit: 8 });
 
       const fetched = await request(app.server)
         .get("/api/personal-loan-applications/PL-2025-000001")
@@ -542,7 +586,7 @@ describe("Personal loan application API", () => {
       expect(findById).toHaveBeenCalledWith("PL-2025-000001");
     } finally {
       create.mockRestore();
-      findAllSummaries.mockRestore();
+      findSummaries.mockRestore();
       findById.mockRestore();
     }
   });

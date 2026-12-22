@@ -19,9 +19,11 @@ describe("reports repository", () => {
 
   it("reports recorded personal-loan disbursements in profit and loss", async () => {
     const query = vi.spyOn(pool, "query")
-      .mockResolvedValueOnce(queryResult([{ total: "1" }]))
-      .mockResolvedValueOnce(queryResult([{ totalLoanAmountGiven: "25000.00", operatingExpenses: "1200.00" }]))
-      .mockResolvedValueOnce(queryResult([]));
+      .mockResolvedValueOnce(queryResult([{
+        total: "1",
+        summary: { totalLoanAmountGiven: "25000.00", operatingExpenses: "1200.00" },
+        data: [],
+      }]));
 
     const report = await ReportsRepository.getReport("profit-loss", {});
 
@@ -31,13 +33,16 @@ describe("reports repository", () => {
     });
     expect(query.mock.calls[0]?.[0]).toContain("SUM(pla.amount)");
     expect(query.mock.calls[0]?.[0]).toContain("SUM(e.amount + e.gst_amount)");
+    expect(query).toHaveBeenCalledOnce();
   });
 
   it("calculates branch collection efficiency from period collections and scheduled dues", async () => {
     const query = vi.spyOn(pool, "query")
-      .mockResolvedValueOnce(queryResult([{ total: "1" }]))
-      .mockResolvedValueOnce(queryResult([{ totalDisbursed: "0", totalCollected: "0", totalOutstanding: "0" }]))
-      .mockResolvedValueOnce(queryResult([]));
+      .mockResolvedValueOnce(queryResult([{
+        total: "1",
+        summary: { totalDisbursed: "0", totalCollected: "0", totalOutstanding: "0" },
+        data: [],
+      }]));
 
     await ReportsRepository.getReport("branch-performance", {
       from: "2026-12-01",
@@ -53,13 +58,16 @@ describe("reports repository", () => {
     expect(sql).toContain('AS "activeAccounts"');
     expect(sql).toContain('AS "closedAccounts"');
     expect(sql).not.toContain('0::numeric AS "collectionEfficiency"');
+    expect(query).toHaveBeenCalledOnce();
   });
 
   it("does not bind unused date parameters for an unfiltered disbursement report", async () => {
     const query = vi.spyOn(pool, "query")
-      .mockResolvedValueOnce(queryResult([{ total: "0" }]))
-      .mockResolvedValueOnce(queryResult([{ totalDisbursed: "0", loanCount: 0, personalCount: 0, groupCount: 0 }]))
-      .mockResolvedValueOnce(queryResult([]));
+      .mockResolvedValueOnce(queryResult([{
+        total: "0",
+        summary: { totalDisbursed: "0", loanCount: 0, personalCount: 0, groupCount: 0 },
+        data: [],
+      }]));
 
     await ReportsRepository.getReport("loan-disbursement", {
       page: 1,
@@ -67,18 +75,16 @@ describe("reports repository", () => {
       sortOrder: "desc",
     });
 
-    expect(query.mock.calls.map((call) => call[1])).toEqual([
-      [],
-      [],
-      [10, 0],
-    ]);
+    expect(query.mock.calls.map((call) => call[1])).toEqual([[10, 0]]);
   });
 
   it("starts report filters at the first parameter when the report has no SQL date placeholders", async () => {
     const query = vi.spyOn(pool, "query")
-      .mockResolvedValueOnce(queryResult([{ total: "0" }]))
-      .mockResolvedValueOnce(queryResult([{ totalDisbursed: "0", loanCount: 0, personalCount: 0, groupCount: 0 }]))
-      .mockResolvedValueOnce(queryResult([]));
+      .mockResolvedValueOnce(queryResult([{
+        total: "0",
+        summary: { totalDisbursed: "0", loanCount: 0, personalCount: 0, groupCount: 0 },
+        data: [],
+      }]));
 
     await ReportsRepository.getReport("loan-disbursement", {
       from: "2026-12-01",
@@ -88,8 +94,6 @@ describe("reports repository", () => {
 
     expect(String(query.mock.calls[0]?.[0])).toContain('r."disbursementDate"::date >= $1::date');
     expect(query.mock.calls.map((call) => call[1])).toEqual([
-      ["2026-12-01"],
-      ["2026-12-01"],
       ["2026-12-01", 10, 0],
     ]);
   });
