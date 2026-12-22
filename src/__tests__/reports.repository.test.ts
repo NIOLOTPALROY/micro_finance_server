@@ -46,7 +46,12 @@ describe("reports repository", () => {
 
     const sql = String(query.mock.calls[0]?.[0]);
     expect(sql).toContain("ROUND(COALESCE(collections.amount, 0) * 100 / due.amount)");
-    expect(sql).toContain("pi.due_date BETWEEN");
+    expect(sql).toContain("installment.due_date BETWEEN");
+    expect(sql).toContain("FROM group_loan_accounts");
+    expect(sql).toContain("FROM group_loan_repayments");
+    expect(sql).toContain("FROM group_loan_installments");
+    expect(sql).toContain('AS "activeAccounts"');
+    expect(sql).toContain('AS "closedAccounts"');
     expect(sql).not.toContain('0::numeric AS "collectionEfficiency"');
   });
 

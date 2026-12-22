@@ -263,45 +263,116 @@ const specs: Record<string, ReportSpec> = {
   },
   "branch-performance": {
     sql: `WITH branch_disbursements AS (
-            SELECT b.id AS branch_id, SUM(pla.amount)::numeric AS amount
-            FROM branches b
-            JOIN personal_loan_applications pa ON lower(pa.branch_name) = lower(b.name)
-            JOIN personal_loan_accounts pla ON pla.application_id = pa.id
-            WHERE pla.loan_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
-                                    AND COALESCE($$to$$::date, 'infinity'::date)
-            GROUP BY b.id
-          ), branch_collections AS (
-            SELECT b.id AS branch_id, SUM(pr.amount)::numeric AS amount
-            FROM branches b
-            JOIN personal_loan_applications pa ON lower(pa.branch_name) = lower(b.name)
-            JOIN personal_loan_accounts pla ON pla.application_id = pa.id
-            JOIN personal_loan_repayments pr ON pr.account_id = pla.id
-            WHERE pr.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+            SELECT activity.branch_id, SUM(activity.amount)::numeric AS amount,
+                   COUNT(*)::int AS loan_count
+            FROM (
+              SELECT branch.id AS branch_id, account.amount
+              FROM personal_loan_accounts account
+              JOIN personal_loan_applications application ON application.id = account.application_id
+              JOIN branches branch ON lower(branch.name) = lower(application.branch_name)
+              WHERE account.loan_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
                                           AND COALESCE($$to$$::date, 'infinity'::date)
-            GROUP BY b.id
+              UNION ALL
+              SELECT group_row.branch_id, account.principal AS amount
+              FROM group_loan_accounts account
+              JOIN group_loan_applications application ON application.id = account.application_id
+              JOIN loan_groups group_row ON group_row.id = application.group_id
+              WHERE account.loan_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                          AND COALESCE($$to$$::date, 'infinity'::date)
+            ) activity
+            GROUP BY activity.branch_id
+          ), branch_collections AS (
+            SELECT activity.branch_id, SUM(activity.amount)::numeric AS amount
+            FROM (
+              SELECT branch.id AS branch_id, repayment.amount
+              FROM personal_loan_repayments repayment
+              JOIN personal_loan_accounts account ON account.id = repayment.account_id
+              JOIN personal_loan_applications application ON application.id = account.application_id
+              JOIN branches branch ON lower(branch.name) = lower(application.branch_name)
+              WHERE repayment.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                                    AND COALESCE($$to$$::date, 'infinity'::date)
+              UNION ALL
+              SELECT group_row.branch_id, repayment.amount
+              FROM group_loan_repayments repayment
+              JOIN group_loan_accounts account ON account.id = repayment.account_id
+              JOIN group_loan_applications application ON application.id = account.application_id
+              JOIN loan_groups group_row ON group_row.id = application.group_id
+              WHERE repayment.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                                    AND COALESCE($$to$$::date, 'infinity'::date)
+            ) activity
+            GROUP BY activity.branch_id
           ), branch_due AS (
-            SELECT b.id AS branch_id, SUM(pi.amount)::numeric AS amount
-            FROM branches b
-            JOIN personal_loan_applications pa ON lower(pa.branch_name) = lower(b.name)
-            JOIN personal_loan_accounts pla ON pla.application_id = pa.id
-            JOIN personal_loan_installments pi ON pi.account_id = pla.id
-            WHERE pi.due_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
-                                  AND COALESCE($$to$$::date, 'infinity'::date)
-            GROUP BY b.id
+            SELECT activity.branch_id, SUM(activity.amount)::numeric AS amount
+            FROM (
+              SELECT branch.id AS branch_id, installment.amount
+              FROM personal_loan_installments installment
+              JOIN personal_loan_accounts account ON account.id = installment.account_id
+              JOIN personal_loan_applications application ON application.id = account.application_id
+              JOIN branches branch ON lower(branch.name) = lower(application.branch_name)
+              WHERE installment.due_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                             AND COALESCE($$to$$::date, 'infinity'::date)
+              UNION ALL
+              SELECT group_row.branch_id, installment.amount
+              FROM group_loan_installments installment
+              JOIN group_loan_accounts account ON account.id = installment.account_id
+              JOIN group_loan_applications application ON application.id = account.application_id
+              JOIN loan_groups group_row ON group_row.id = application.group_id
+              WHERE installment.due_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                             AND COALESCE($$to$$::date, 'infinity'::date)
+            ) activity
+            GROUP BY activity.branch_id
+          ), account_outstanding AS (
+            SELECT branch.id AS branch_id,
+                   CASE WHEN EXISTS (
+                     SELECT 1 FROM personal_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ) THEN GREATEST(COALESCE((
+                     SELECT SUM(installment.amount - installment.paid_amount)
+                     FROM personal_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ), 0), 0)
+                   ELSE GREATEST(account.payable - COALESCE((
+                     SELECT SUM(repayment.amount)
+                     FROM personal_loan_repayments repayment
+                     WHERE repayment.account_id = account.id
+                   ), 0), 0) END AS amount
+            FROM personal_loan_accounts account
+            JOIN personal_loan_applications application ON application.id = account.application_id
+            JOIN branches branch ON lower(branch.name) = lower(application.branch_name)
+            UNION ALL
+            SELECT group_row.branch_id,
+                   CASE WHEN EXISTS (
+                     SELECT 1 FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ) THEN GREATEST(COALESCE((
+                     SELECT SUM(installment.amount - installment.paid_amount)
+                     FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ), 0), 0)
+                   ELSE GREATEST(account.payable - COALESCE((
+                     SELECT SUM(repayment.amount)
+                     FROM group_loan_repayments repayment
+                     WHERE repayment.account_id = account.id
+                   ), 0), 0) END AS amount
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
           ), branch_outstanding AS (
-            SELECT b.id AS branch_id, SUM(pi.amount - pi.paid_amount)::numeric AS amount
-            FROM branches b
-            JOIN personal_loan_applications pa ON lower(pa.branch_name) = lower(b.name)
-            JOIN personal_loan_accounts pla ON pla.application_id = pa.id
-            JOIN personal_loan_installments pi ON pi.account_id = pla.id
-            WHERE pi.paid_amount < pi.amount
-            GROUP BY b.id
+            SELECT branch_id, SUM(amount)::numeric AS amount,
+                   COUNT(*) FILTER (WHERE amount > 0)::int AS active_accounts,
+                   COUNT(*) FILTER (WHERE amount <= 0)::int AS closed_accounts
+            FROM account_outstanding
+            GROUP BY branch_id
           )
           SELECT b.id::text AS "id", b.id::text AS "branchId", b.name AS "branchName",
-                 CURRENT_DATE::text AS "periodDate",
+                 CURRENT_DATE::text AS "asOfDate",
                  COALESCE(disbursements.amount, 0)::numeric AS "disbursedAmount",
+                 COALESCE(disbursements.loan_count, 0)::int AS "loansDisbursed",
                  COALESCE(collections.amount, 0)::numeric AS "collectedAmount",
+                 COALESCE(due.amount, 0)::numeric AS "amountDue",
                  COALESCE(outstanding.amount, 0)::numeric AS "outstandingAmount",
+                 COALESCE(outstanding.active_accounts, 0)::int AS "activeAccounts",
+                 COALESCE(outstanding.closed_accounts, 0)::int AS "closedAccounts",
                  CASE WHEN COALESCE(due.amount, 0) > 0
                       THEN ROUND(COALESCE(collections.amount, 0) * 100 / due.amount)
                       ELSE 0 END::numeric AS "collectionEfficiency"
@@ -311,12 +382,18 @@ const specs: Record<string, ReportSpec> = {
           LEFT JOIN branch_due due ON due.branch_id = b.id
           LEFT JOIN branch_outstanding outstanding ON outstanding.branch_id = b.id`,
     filters: ["branchId"],
-    sortFields: ["branchName", "disbursedAmount", "collectedAmount", "outstandingAmount", "collectionEfficiency"],
+    sortFields: ["branchName", "disbursedAmount", "loansDisbursed", "collectedAmount", "amountDue", "outstandingAmount", "activeAccounts", "closedAccounts", "collectionEfficiency"],
     defaultSort: "branchName",
     summary: {
       totalDisbursed: "COALESCE(SUM(r.\"disbursedAmount\"), 0)::numeric",
+      loansDisbursed: "COALESCE(SUM(r.\"loansDisbursed\"), 0)::int",
       totalCollected: "COALESCE(SUM(r.\"collectedAmount\"), 0)::numeric",
+      totalDue: "COALESCE(SUM(r.\"amountDue\"), 0)::numeric",
       totalOutstanding: "COALESCE(SUM(r.\"outstandingAmount\"), 0)::numeric",
+      activeAccounts: "COALESCE(SUM(r.\"activeAccounts\"), 0)::int",
+      closedAccounts: "COALESCE(SUM(r.\"closedAccounts\"), 0)::int",
+      collectionEfficiency: "CASE WHEN SUM(r.\"amountDue\") > 0 THEN ROUND(SUM(r.\"collectedAmount\") * 100 / SUM(r.\"amountDue\")) ELSE 0 END::numeric",
+      branchCount: "COUNT(*)::int",
     },
   },
   "employee-performance": {

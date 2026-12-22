@@ -1,12 +1,12 @@
 import type { FastifyInstance } from "fastify";
-import { authenticate } from "../auth/auth.middleware";
+import { requireRole } from "../auth/auth.middleware";
 import { pool } from "../../shared/database/pool";
 
 export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/dashboard-summary",
     {
-      preHandler: [authenticate],
+      preHandler: [requireRole("admin", "employee")],
       schema: {
         summary: "Get persisted dashboard summary",
         tags: ["Dashboard"],
@@ -168,13 +168,23 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
            GROUP BY monthly.month
          ),
          branches AS (
-           SELECT application.branch_name AS name,
-                  COALESCE(SUM(account.amount), 0)::text AS amount
-           FROM personal_loan_accounts account
-           JOIN personal_loan_applications application
-             ON application.id = account.application_id
-           GROUP BY application.branch_name
-           ORDER BY SUM(account.amount) DESC
+           SELECT performance.name, SUM(performance.amount)::text AS amount
+           FROM (
+             SELECT COALESCE(branch.name, application.branch_name, 'Unassigned') AS name,
+                    account.amount::numeric AS amount
+             FROM personal_loan_accounts account
+             JOIN personal_loan_applications application
+               ON application.id = account.application_id
+             LEFT JOIN branches branch ON lower(branch.name) = lower(application.branch_name)
+             UNION ALL
+             SELECT branch.name, account.principal::numeric AS amount
+             FROM group_loan_accounts account
+             JOIN group_loan_applications application ON application.id = account.application_id
+             JOIN loan_groups group_row ON group_row.id = application.group_id
+             JOIN branches branch ON branch.id = group_row.branch_id
+           ) performance
+           GROUP BY performance.name
+           ORDER BY SUM(performance.amount) DESC
            LIMIT 8
          ),
          activities AS (
