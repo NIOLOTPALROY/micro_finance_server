@@ -17,6 +17,7 @@ import { registerExpenseManagementModule } from "./modules/expense-management";
 import { registerCompanyManagementModule } from "./modules/company-management";
 import { registerReportsModule } from "./modules/reports";
 import { groupLoanRoutes } from "./modules/group-loan-management/group-loan.routes";
+import { termDepositRoutes } from "./modules/term-deposit-management";
 import { registerSwagger } from "./shared/plugins/swagger";
 
 // Extend Fastify session with custom properties
@@ -31,6 +32,16 @@ declare module "@fastify/session" {
 
 export async function buildApp() {
     const isProduction = process.env.NODE_ENV === "production";
+    const allowedOrigins = new Set(
+        (process.env.CORS_ALLOWED_ORIGINS
+            ?? (isProduction ? "" : "http://localhost:5173,http://127.0.0.1:5173"))
+            .split(",")
+            .map((origin) => origin.trim())
+            .filter(Boolean),
+    );
+    if (isProduction && allowedOrigins.size === 0) {
+        throw new Error("CORS_ALLOWED_ORIGINS must contain the trusted frontend origins in production.");
+    }
     const app = fastify({
         logger: true,
         trustProxy: true,
@@ -38,11 +49,24 @@ export async function buildApp() {
         keepAliveTimeout: 5_000,
     });
 
-    // Register CORS plugin
     await app.register(fastifyCors, {
-        origin: true, // Allow all origins in development; specify frontend URL in production
-        credentials: true, // Crucial for session cookies to be sent cross-origin
+        origin: (origin, callback) => {
+            callback(null, origin !== undefined && allowedOrigins.has(origin));
+        },
+        credentials: true,
         methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    });
+
+    app.addHook("onRequest", async (request, reply) => {
+        if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return;
+        const origin = request.headers.origin;
+        const fetchSite = request.headers["sec-fetch-site"];
+        if (
+            (origin !== undefined && !allowedOrigins.has(origin))
+            || fetchSite === "cross-site"
+        ) {
+            return reply.status(403).send({ error: "Cross-origin request is not allowed." });
+        }
     });
 
     await app.register(fastifyMultipart, {
@@ -92,6 +116,7 @@ export async function buildApp() {
             await registerCompanyManagementModule(api);
             await registerReportsModule(api);
             await api.register(groupLoanRoutes);
+            await api.register(termDepositRoutes);
         },
         { prefix: "/api" },
     );
