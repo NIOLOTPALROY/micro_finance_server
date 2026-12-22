@@ -353,6 +353,7 @@ describe("personal loan application transition gating", () => {
         .mockResolvedValueOnce({ rows: [], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ name: "Reviewer" }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [], rowCount: null }),
       release: vi.fn(),
     };
@@ -389,7 +390,9 @@ describe("personal loan application transition gating", () => {
       } as never)
       .mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
     const previousKey = process.env.MEMBER_DATA_ENCRYPTION_KEY;
+    const previousWhatsAppSetting = process.env.WHATSAPP_NOTIFICATIONS_ENABLED;
     process.env.MEMBER_DATA_ENCRYPTION_KEY = encryptionKey.toString("hex");
+    process.env.WHATSAPP_NOTIFICATIONS_ENABLED = "true";
 
     try {
       const account = await PersonalLoanAccountRepository.createFromApprovedApplication(
@@ -402,12 +405,15 @@ describe("personal loan application transition gating", () => {
       expect(update?.[0]).toContain("disbursement_decision = 'Approved'");
       expect(update?.[0]).toContain("disbursement_decision_by = $3");
       expect(update?.[1]).toEqual(expect.arrayContaining([actorId, "Reviewer"]));
-      expect(client.query.mock.calls[7]?.[0]).toBe("COMMIT");
+      expect(client.query.mock.calls[7]?.[0]).toContain("INSERT INTO whatsapp_notification_outbox");
+      expect(client.query.mock.calls[8]?.[0]).toBe("COMMIT");
     } finally {
       connect.mockRestore();
       accountQueries.mockRestore();
       if (previousKey === undefined) delete process.env.MEMBER_DATA_ENCRYPTION_KEY;
       else process.env.MEMBER_DATA_ENCRYPTION_KEY = previousKey;
+      if (previousWhatsAppSetting === undefined) delete process.env.WHATSAPP_NOTIFICATIONS_ENABLED;
+      else process.env.WHATSAPP_NOTIFICATIONS_ENABLED = previousWhatsAppSetting;
     }
   });
 

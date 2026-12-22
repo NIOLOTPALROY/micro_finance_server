@@ -46,6 +46,7 @@ export class RDRepositoryError extends Error {
 interface RDAccountRow {
   id: string;
   account_number: string;
+  created_at: Date | string;
   product_name: string;
   installment_amount: string | number;
   frequency: RDFrequency;
@@ -76,7 +77,7 @@ interface RDAccountRow {
 }
 
 const accountSelect = `
-  SELECT account.id, account.account_number, account.product_name,
+  SELECT account.id, account.account_number, account.created_at, account.product_name,
          account.installment_amount, account.frequency, account.annual_rate,
          account.tenure_periods, account.lock_period,
          account.lock_period_frequency, account.grace_period_days,
@@ -461,30 +462,118 @@ export class TermDepositRepository {
     }
   }
 
-  static async listAccounts(search = "", branch = "", status = ""): Promise<Record<string, unknown>[]> {
-    const result = await pool.query<RDAccountRow>(
-      `${accountSelect}
-       WHERE (
-         $1 = '' OR account.account_number ILIKE '%' || $1 || '%'
-         OR member.name ILIKE '%' || $1 || '%'
-         OR member.member_number ILIKE '%' || $1 || '%'
-         OR COALESCE(personal.mobile_number, '') ILIKE '%' || $1 || '%'
+  static async listAccounts(query: {
+    search?: string;
+    branch?: string;
+    status?: string;
+    memberId?: string;
+    page: number;
+    limit: number;
+  }): Promise<{
+    data: Record<string, unknown>[];
+    total: number;
+    page: number;
+    limit: number;
+    summary: {
+      totalAccounts: number;
+      activeCount: number;
+      overdueCount: number;
+      maturedCount: number;
+      maturingSoonCount: number;
+      annualizedDeposits: number;
+      portfolioValue: number;
+      branches: string[];
+    };
+  }> {
+    const result = await pool.query<{
+      data: RDAccountRow[] | null;
+      total: string | number;
+      total_accounts: string | number;
+      active_count: string | number;
+      overdue_count: string | number;
+      matured_count: string | number;
+      maturing_soon_count: string | number;
+      annualized_deposits: string | number | null;
+      portfolio_value: string | number | null;
+      branches: string[] | null;
+    }>(
+      `WITH account_rows AS (${accountSelect}),
+       filtered_rows AS (
+         SELECT *
+         FROM account_rows
+         WHERE ($1 = '' OR account_number ILIKE '%' || $1 || '%'
+                OR member_name ILIKE '%' || $1 || '%'
+                OR member_number ILIKE '%' || $1 || '%'
+                OR COALESCE(member_mobile, '') ILIKE '%' || $1 || '%')
+           AND ($2 = '' OR branch_name = $2)
+           AND ($3 = '' OR ($3 = 'Open' AND status IN ('Active', 'Overdue'))
+                OR ($3 = 'Maturity' AND status IN ('Active', 'Overdue', 'Matured'))
+                OR status = $3)
+           AND ($4::uuid IS NULL OR member_id = $4::uuid)
+       ),
+       summary AS (
+         SELECT COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE status <> 'Draft') AS total_accounts,
+                COUNT(*) FILTER (WHERE status IN ('Active', 'Overdue')) AS active_count,
+                COUNT(*) FILTER (WHERE status = 'Overdue') AS overdue_count,
+                COUNT(*) FILTER (WHERE status = 'Matured') AS matured_count,
+                COUNT(*) FILTER (
+                  WHERE status IN ('Active', 'Overdue')
+                    AND maturity_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date + 45
+                ) AS maturing_soon_count,
+                COALESCE(SUM(
+                  CASE WHEN status IN ('Active', 'Overdue') THEN installment_amount * CASE frequency
+                    WHEN 'Daily' THEN 365
+                    WHEN 'Weekly' THEN 52
+                    WHEN 'Monthly' THEN 12
+                    WHEN 'Yearly' THEN 1
+                  END ELSE 0 END
+                ), 0) AS annualized_deposits,
+                COALESCE(SUM(CASE WHEN status IN ('Active', 'Overdue') THEN maturity_amount ELSE 0 END), 0) AS portfolio_value
+         FROM filtered_rows
        )
-       AND ($2 = '' OR branch.name = $2)
-       AND ($3 = '' OR (
-         CASE
-           WHEN account.status IN ('Draft', 'Closed') THEN account.status
-           WHEN account.paid_installments = account.tenure_periods
-             AND account.maturity_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date THEN 'Matured'
-           WHEN next_installment.due_date + account.grace_period_days
-             < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date THEN 'Overdue'
-           ELSE 'Active'
-         END
-       ) = $3)
-       ORDER BY account.created_at DESC`,
-      [search.trim(), branch, status],
+       SELECT summary.*,
+              (SELECT COALESCE(
+                 ARRAY_AGG(DISTINCT branch_name) FILTER (WHERE branch_name <> ''),
+                 ARRAY[]::text[]
+               ) FROM account_rows) AS branches,
+              COALESCE((
+                SELECT json_agg(to_jsonb(page_rows))
+                FROM (
+                  SELECT * FROM filtered_rows
+                  ORDER BY created_at DESC
+                  LIMIT $5 OFFSET $6
+                ) page_rows
+              ), '[]'::json) AS data
+       FROM summary`,
+      [
+        query.search?.trim() ?? "",
+        query.branch ?? "",
+        query.status ?? "",
+        query.memberId?.trim() || null,
+        query.limit,
+        (query.page - 1) * query.limit,
+      ],
     );
-    return result.rows.map((row) => mapAccount(row));
+    const row = result.rows[0];
+    if (!row) throw new Error("RD account listing query returned no summary row.");
+    const data = row.data ?? [];
+    return {
+      data: data.map((account) => mapAccount(account)),
+      total: Number(row.total),
+      page: query.page,
+      limit: query.limit,
+      summary: {
+        totalAccounts: Number(row.total_accounts),
+        activeCount: Number(row.active_count),
+        overdueCount: Number(row.overdue_count),
+        maturedCount: Number(row.matured_count),
+        maturingSoonCount: Number(row.maturing_soon_count),
+        annualizedDeposits: money(row.annualized_deposits ?? 0),
+        portfolioValue: money(row.portfolio_value ?? 0),
+        branches: row.branches ?? [],
+      },
+    };
   }
 
   static async getAccount(accountNumber: string): Promise<{

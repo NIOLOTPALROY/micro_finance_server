@@ -339,11 +339,45 @@ const personalLoanApplicationSummaryResponseSchema = {
 
 const applicationListResponseSchema = {
     type: "object",
-    required: ["data"],
+    required: ["data", "total", "page", "limit"],
     properties: {
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
         data: {
             type: "array",
             items: personalLoanApplicationSummaryResponseSchema,
+        },
+    },
+} as const;
+
+const unifiedApplicationListResponseSchema = {
+    type: "object",
+    required: ["data", "total", "page", "limit"],
+    properties: {
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 50 },
+        data: {
+            type: "array",
+            items: {
+                type: "object",
+                required: [
+                    "id", "loanType", "status", "applicantName", "branch",
+                    "requestedAmount", "applicationDate", "assignedEmployee",
+                ],
+                properties: {
+                    id: { type: "string" },
+                    loanType: { type: "string", enum: ["Personal", "Group"] },
+                    status: { type: "string" },
+                    applicantName: { type: "string" },
+                    branch: { type: "string" },
+                    requestedAmount: { type: "number" },
+                    applicationDate: { type: "string" },
+                    assignedEmployee: { type: "string" },
+                },
+                additionalProperties: true,
+            },
         },
     },
 } as const;
@@ -408,8 +442,39 @@ const accountSummarySchema = {
 
 const accountListResponseSchema = {
     type: "object",
-    required: ["data"],
-    properties: { data: { type: "array", items: accountSummarySchema } },
+    required: ["data", "total", "page", "limit"],
+    properties: {
+        data: {
+            type: "array",
+            items: {
+                type: "object",
+                required: [
+                    "id", "applicationId", "memberRecordId", "memberId", "customerName",
+                    "mobileNumber", "branch", "loanDate", "amount", "interest", "payable",
+                    "payment", "due", "status",
+                ],
+                properties: {
+                    id: { type: "string" },
+                    applicationId: { type: "string" },
+                    memberRecordId: { type: "string", format: "uuid" },
+                    memberId: { type: "string" },
+                    customerName: { type: "string" },
+                    mobileNumber: { type: "string" },
+                    branch: { type: "string" },
+                    loanDate: { type: "string", format: "date" },
+                    amount: { type: "number" },
+                    interest: { type: "number" },
+                    payable: { type: "number" },
+                    payment: { type: "number" },
+                    due: { type: "number" },
+                    status: { type: "string", enum: ["Active", "Closed"] },
+                },
+            },
+        },
+        total: { type: "integer", minimum: 0 },
+        page: { type: "integer", minimum: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+    },
 } as const;
 
 const overdueAccountSchema = {
@@ -548,6 +613,17 @@ const collectionQuerySchema = {
     },
 } as const;
 
+const accountListQuerySchema = {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+        search: { type: "string", maxLength: 200 },
+        status: { type: "string", enum: ["Active", "Closed"] },
+        page: { type: "integer", minimum: 1, default: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+    },
+} as const;
+
 const collectionInstallmentsResponseSchema = {
     type: "object",
     required: ["data", "total", "page", "limit", "summary"],
@@ -645,6 +721,13 @@ interface PersonalLoanCollectionQuerystring {
     limit?: number;
 }
 
+interface PersonalLoanAccountListQuerystring {
+    search?: string;
+    status?: "Active" | "Closed";
+    page?: number;
+    limit?: number;
+}
+
 export async function personalLoanApplicationRoutes(
     app: FastifyInstance,
 ): Promise<void> {
@@ -677,7 +760,18 @@ export async function personalLoanApplicationRoutes(
         },
     );
 
-    typedApp.get(
+    typedApp.get<{
+        Querystring: {
+            page?: number;
+            limit?: number;
+            search?: string;
+            branch?: string;
+            status?: string;
+            employee?: string;
+            from?: string;
+            to?: string;
+        };
+    }>(
         "/personal-loan-applications",
         {
             preHandler: [authenticate, requirePermission("personal_loans.read")],
@@ -685,7 +779,21 @@ export async function personalLoanApplicationRoutes(
                 tags: ["Personal loan applications"],
                 summary: "List personal loan applications",
                 description:
-                    "Returns only application summary fields in newest-first order. Fetch full details from GET /personal-loan-applications/{id} when needed. Requires an authenticated administrator or an employee with personal_loans.read.",
+                    "Returns filtered application summaries with server-side pagination. Fetch full details from GET /personal-loan-applications/{id} when needed.",
+                querystring: {
+                    type: "object",
+                    properties: {
+                        page: { type: "integer", minimum: 1, default: 1 },
+                        limit: { type: "integer", minimum: 1, maximum: 50, default: 8 },
+                        search: { type: "string", maxLength: 100 },
+                        branch: { type: "string", maxLength: 200 },
+                        status: { type: "string", maxLength: 50 },
+                        employee: { type: "string", maxLength: 200 },
+                        from: { type: "string", format: "date" },
+                        to: { type: "string", format: "date" },
+                    },
+                    additionalProperties: false,
+                },
                 response: {
                     200: applicationListResponseSchema,
                     401: errorResponseSchema,
@@ -693,7 +801,75 @@ export async function personalLoanApplicationRoutes(
                 },
             },
         },
-        async () => ({ data: await PersonalLoanApplicationRepository.findAllSummaries() }),
+        async (request) => {
+            const page = request.query.page ?? 1;
+            const limit = request.query.limit ?? 8;
+            return {
+                ...await PersonalLoanApplicationRepository.findSummaries({
+                    ...request.query,
+                    page,
+                    limit,
+                }),
+                page,
+                limit,
+            };
+        },
+    );
+
+    typedApp.get<{
+        Querystring: {
+            page?: number;
+            limit?: number;
+            search?: string;
+            branch?: string;
+            status?: string;
+            employee?: string;
+            from?: string;
+            to?: string;
+            loanType?: "Personal" | "Group";
+        };
+    }>(
+        "/loan-applications",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.read")],
+            schema: {
+                tags: ["Personal loan applications"],
+                summary: "List filtered personal and group loan applications",
+                querystring: {
+                    type: "object",
+                    properties: {
+                        page: { type: "integer", minimum: 1, default: 1 },
+                        limit: { type: "integer", minimum: 1, maximum: 50, default: 8 },
+                        search: { type: "string", maxLength: 100 },
+                        branch: { type: "string", maxLength: 200 },
+                        status: { type: "string", maxLength: 50 },
+                        employee: { type: "string", maxLength: 200 },
+                        from: { type: "string", format: "date" },
+                        to: { type: "string", format: "date" },
+                        loanType: { type: "string", enum: ["Personal", "Group"] },
+                    },
+                    additionalProperties: false,
+                },
+                response: {
+                    200: unifiedApplicationListResponseSchema,
+                    401: errorResponseSchema,
+                    403: errorResponseSchema,
+                },
+            },
+        },
+        async (request) => {
+            const page = request.query.page ?? 1;
+            const limit = request.query.limit ?? 8;
+            return {
+                ...await PersonalLoanApplicationRepository.findUnifiedSummaries({
+                    ...request.query,
+                    page,
+                    limit,
+                }),
+                page,
+                limit,
+            };
+        },
     );
 
     typedApp.get<{ Params: { id: string } }>(
@@ -920,7 +1096,7 @@ export async function personalLoanApplicationRoutes(
         }),
     );
 
-    typedApp.get(
+    typedApp.get<{ Querystring: PersonalLoanAccountListQuerystring }>(
         "/personal-loan-accounts",
         {
             preHandler: [authenticate, requirePermission("personal_loans.read")],
@@ -928,6 +1104,7 @@ export async function personalLoanApplicationRoutes(
                 tags: ["Personal loan accounts"],
                 summary: "List personal loan accounts",
                 description: "Lists persisted accounts with balances calculated from their installment and repayment rows.",
+                querystring: accountListQuerySchema,
                 response: {
                     200: accountListResponseSchema,
                     401: errorResponseSchema,
@@ -935,7 +1112,16 @@ export async function personalLoanApplicationRoutes(
                 },
             },
         },
-        async () => ({ data: await PersonalLoanAccountRepository.findAll() }),
+        async (request) => {
+            const page = request.query.page ?? 1;
+            const limit = request.query.limit ?? 25;
+            const result = await PersonalLoanAccountRepository.findAll({
+                ...request.query,
+                page,
+                limit,
+            });
+            return { ...result, page, limit };
+        },
     );
 
     typedApp.get<{ Querystring: PersonalLoanCollectionQuerystring }>(
