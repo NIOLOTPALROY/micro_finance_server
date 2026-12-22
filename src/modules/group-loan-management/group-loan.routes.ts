@@ -106,11 +106,29 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
             paymentMethod: "Cash" | "Bank transfer" | "UPI" | "Cheque";
             reference?: string;
             notes?: string;
+            idempotencyKey: string;
         };
     }>(
         "/group-loans/:id/repayments",
         {
             preHandler: [authenticate, requirePermission("personal_loans.update")],
+            schema: {
+                body: {
+                    type: "object",
+                    required: ["amount", "paymentMethod", "idempotencyKey"],
+                    properties: {
+                        amount: { type: "number", exclusiveMinimum: 0 },
+                        paymentMethod: {
+                            type: "string",
+                            enum: ["Cash", "Bank transfer", "UPI", "Cheque"],
+                        },
+                        reference: { type: "string", maxLength: 200 },
+                        notes: { type: "string", maxLength: 2000 },
+                        idempotencyKey: { type: "string", format: "uuid" },
+                    },
+                    additionalProperties: false,
+                },
+            },
         },
         async (request, reply) => {
             try {
@@ -155,6 +173,7 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
                 purpose: string;
                 applicationDate: string;
                 assignedEmployee: string;
+                group?: { leaderId?: string };
                 [key: string]: unknown;
             };
             status: "Draft" | "Pending Verification";
@@ -170,8 +189,11 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
                     groupId: request.body.application.groupId ?? request.body.application.memberId!,
                     leaderMemberId: (
                         request.body.application.group as
-                        { members?: Array<{ id: string }> } | undefined
-                    )?.members?.[0]?.id,
+                            { leaderId?: string; members?: Array<{ id: string }> } | undefined
+                        )?.leaderId
+                        ?? (request.body.application.group as
+                            { members?: Array<{ id: string }> } | undefined
+                        )?.members?.[0]?.id,
                     requestedAmount: request.body.application.requestedAmount,
                     purpose: request.body.application.purpose,
                     applicationDate: request.body.application.applicationDate,
@@ -181,6 +203,107 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
                     actorId: request.session.userId!,
                 });
                 return reply.status(201).send({ application });
+            } catch (error) {
+                return errorReply(reply, error);
+            }
+        },
+    );
+
+    app.post<{
+        Params: { id: string };
+        Body: { decision: "pass" | "return"; note?: string };
+    }>(
+        "/group-loan-applications/:id/verify",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.verify")],
+            schema: {
+                body: {
+                    type: "object",
+                    required: ["decision"],
+                    properties: {
+                        decision: { type: "string", enum: ["pass", "return"] },
+                        note: { type: "string", maxLength: 2000 },
+                    },
+                    additionalProperties: false,
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const application = await GroupLoanRepository.transitionApplication(
+                    request.params.id,
+                    "verify",
+                    request.body,
+                    request.session.userId!,
+                );
+                return reply.send({ application });
+            } catch (error) {
+                return errorReply(reply, error);
+            }
+        },
+    );
+
+    app.post<{
+        Params: { id: string };
+        Body: { decision: "accept" | "reject"; note?: string };
+    }>(
+        "/group-loan-applications/:id/decision",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            schema: {
+                summary: "Accept or reject a verified group-loan application",
+                description: "Decisions are allowed only after the application passes verification and reaches Pending Approval.",
+                body: {
+                    type: "object",
+                    required: ["decision"],
+                    properties: {
+                        decision: { type: "string", enum: ["accept", "reject"] },
+                        note: { type: "string", maxLength: 2000 },
+                    },
+                    additionalProperties: false,
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const application = await GroupLoanRepository.transitionApplication(
+                    request.params.id,
+                    "decision",
+                    request.body,
+                    request.session.userId!,
+                );
+                return reply.send({ application });
+            } catch (error) {
+                return errorReply(reply, error);
+            }
+        },
+    );
+
+    app.post<{
+        Params: { id: string };
+        Body: { disbursementDate?: string };
+    }>(
+        "/group-loan-applications/:id/disburse",
+        {
+            preHandler: [authenticate, requirePermission("personal_loans.approve")],
+            schema: {
+                body: {
+                    type: "object",
+                    properties: {
+                        disbursementDate: { type: "string", format: "date" },
+                    },
+                    additionalProperties: false,
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const account = await GroupLoanRepository.disburseApplication(
+                    request.params.id,
+                    request.body.disbursementDate,
+                    request.session.userId!,
+                );
+                return reply.send({ account });
             } catch (error) {
                 return errorReply(reply, error);
             }
