@@ -353,6 +353,7 @@ describe("personal loan application transition gating", () => {
         .mockResolvedValueOnce({ rows: [], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [{ name: "Reviewer" }], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [], rowCount: 1 })
+        .mockResolvedValueOnce({ rows: [], rowCount: 1 })
         .mockResolvedValueOnce({ rows: [], rowCount: null }),
       release: vi.fn(),
     };
@@ -402,7 +403,8 @@ describe("personal loan application transition gating", () => {
       expect(update?.[0]).toContain("disbursement_decision = 'Approved'");
       expect(update?.[0]).toContain("disbursement_decision_by = $3");
       expect(update?.[1]).toEqual(expect.arrayContaining([actorId, "Reviewer"]));
-      expect(client.query.mock.calls[7]?.[0]).toBe("COMMIT");
+      expect(client.query.mock.calls[7]?.[0]).toContain("INSERT INTO whatsapp_notification_outbox");
+      expect(client.query.mock.calls[8]?.[0]).toBe("COMMIT");
     } finally {
       connect.mockRestore();
       accountQueries.mockRestore();

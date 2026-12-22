@@ -31,6 +31,7 @@ interface AccountRow extends QueryResultRow {
   payable: string | number;
   payment: string | number;
   due: string | number;
+  total?: string | number;
   application_data_nonce: Buffer;
   application_data_ciphertext: Buffer;
   application_data_auth_tag: Buffer;
@@ -159,7 +160,9 @@ const accountSelect = `
   FROM personal_loan_accounts pla
   JOIN personal_loan_applications pa ON pa.id = pla.application_id`;
 
-function toSummary(row: AccountRow): PersonalLoanAccountSummary {
+function toSummary(
+  row: AccountRow,
+): PersonalLoanAccountSummary & Required<Pick<PersonalLoanAccountSummary, "product" | "purpose" | "guarantor">> {
   const application = decryptApplication(row);
   const payable = money(row.payable);
   const due = money(row.due);
@@ -181,6 +184,27 @@ function toSummary(row: AccountRow): PersonalLoanAccountSummary {
     product: application.loan.product,
     purpose: application.purpose,
     guarantor: application.guarantor,
+  };
+}
+
+function toListSummary(row: AccountRow): PersonalLoanAccountSummary {
+  const payable = money(row.payable);
+  const due = money(row.due);
+  return {
+    id: row.account_number,
+    applicationId: row.application_number,
+    memberRecordId: row.member_id,
+    memberId: row.member_number,
+    customerName: row.applicant_name,
+    mobileNumber: row.mobile_number,
+    branch: row.branch_name,
+    loanDate: dateOnly(row.loan_date),
+    amount: money(row.amount),
+    interest: money(row.interest),
+    payable,
+    payment: money(row.payment),
+    due,
+    status: due <= 0 ? "Closed" : "Active",
   };
 }
 
@@ -360,11 +384,35 @@ async function findDetail(
 }
 
 export class PersonalLoanAccountRepository {
-  static async findAll(): Promise<PersonalLoanAccountSummary[]> {
+  static async findAll(query: {
+    page: number;
+    limit: number;
+    search?: string;
+    status?: "Active" | "Closed";
+  }): Promise<{ data: PersonalLoanAccountSummary[]; total: number }> {
+    const search = query.search?.trim() ?? "";
     const result = await pool.query<AccountRow>(
-      `${accountSelect} ORDER BY pla.loan_date DESC, pla.account_number DESC`,
+      `WITH account_rows AS (${accountSelect}),
+       account_statuses AS (
+         SELECT *, CASE WHEN due <= 0 THEN 'Closed' ELSE 'Active' END AS status
+         FROM account_rows
+       )
+       SELECT account_statuses.*, COUNT(*) OVER() AS total
+       FROM account_statuses
+       WHERE ($1 = '' OR account_number ILIKE '%' || $1 || '%'
+              OR applicant_name ILIKE '%' || $1 || '%'
+              OR member_number ILIKE '%' || $1 || '%'
+              OR mobile_number ILIKE '%' || $1 || '%'
+              OR branch_name ILIKE '%' || $1 || '%')
+         AND ($2 = '' OR status = $2)
+       ORDER BY loan_date DESC, account_number DESC
+       LIMIT $3 OFFSET $4`,
+      [search, query.status ?? "", query.limit, (query.page - 1) * query.limit],
     );
-    return result.rows.map(toSummary);
+    return {
+      data: result.rows.map(toListSummary),
+      total: Number(result.rows[0]?.total ?? 0),
+    };
   }
 
   static async findOverdue(): Promise<PersonalLoanOverdueAccount[]> {
@@ -569,6 +617,12 @@ export class PersonalLoanAccountRepository {
     actorId: string,
   ): Promise<PersonalLoanAccountDetail> {
     const client = await pool.connect();
+    let released = false;
+    const releaseClient = () => {
+      if (released) return;
+      client.release();
+      released = true;
+    };
     try {
       await client.query("BEGIN");
       const result = await client.query<DisbursementApplicationRow>(
@@ -610,6 +664,7 @@ export class PersonalLoanAccountRepository {
           throw new PersonalLoanAccountError("Disbursed application has no loan account", 409);
         }
         await client.query("COMMIT");
+        releaseClient();
         const detail = await findDetail(existing.rows[0].account_number);
         if (!detail) throw new Error("Disbursed personal loan account could not be loaded");
         return detail;
@@ -719,14 +774,15 @@ export class PersonalLoanAccountRepository {
       );
       await enqueueLoanDisbursed(client, row.member_id, account.id);
       await client.query("COMMIT");
+      releaseClient();
       const detail = await findDetail(account.account_number);
       if (!detail) throw new Error("Created personal loan account could not be loaded");
       return detail;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!released) await client.query("ROLLBACK");
       throw error;
     } finally {
-      client.release();
+      releaseClient();
     }
   }
 
@@ -737,6 +793,12 @@ export class PersonalLoanAccountRepository {
   ): Promise<PersonalLoanAccountDetail> {
     const paymentCents = cents(input.amount);
     const client = await pool.connect();
+    let released = false;
+    const releaseClient = () => {
+      if (released) return;
+      client.release();
+      released = true;
+    };
     try {
       await client.query("BEGIN");
       const accountResult = await client.query<{ id: string }>(
@@ -794,14 +856,15 @@ export class PersonalLoanAccountRepository {
         );
       }
       await client.query("COMMIT");
+      releaseClient();
       const detail = await findDetail(accountNumber);
       if (!detail) throw new Error("Repaid personal loan account could not be loaded");
       return detail;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!released) await client.query("ROLLBACK");
       throw error;
     } finally {
-      client.release();
+      releaseClient();
     }
   }
 }

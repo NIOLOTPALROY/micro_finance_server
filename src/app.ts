@@ -63,7 +63,7 @@ export async function buildApp() {
         const fetchSite = request.headers["sec-fetch-site"];
         if (
             (origin !== undefined && !allowedOrigins.has(origin))
-            || fetchSite === "cross-site"
+            || (origin === undefined && fetchSite === "cross-site")
         ) {
             return reply.status(403).send({ error: "Cross-origin request is not allowed." });
         }

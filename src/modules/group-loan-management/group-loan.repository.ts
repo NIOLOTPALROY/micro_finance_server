@@ -638,6 +638,12 @@ export class GroupLoanRepository {
       throw new GroupLoanError("Review note must not exceed 2000 characters.", 400);
     }
     const client = await pool.connect();
+    let released = false;
+    const releaseClient = () => {
+      if (released) return;
+      client.release();
+      released = true;
+    };
     try {
       await client.query("BEGIN");
       const selected = await client.query<{
@@ -710,14 +716,15 @@ export class GroupLoanRepository {
         [current.id, description, actorId, actor, current.status, nextStatus, note],
       );
       await client.query("COMMIT");
+      releaseClient();
       const application = await GroupLoanRepository.getApplication(applicationNumber);
       if (!application) throw new Error("Updated group loan application could not be reloaded.");
       return application;
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!released) await client.query("ROLLBACK");
       throw error;
     } finally {
-      client.release();
+      releaseClient();
     }
   }
 
@@ -902,19 +909,25 @@ export class GroupLoanRepository {
       );
       const createdAccount = created.rows[0];
       if (!createdAccount) throw new Error("Group loan account insert did not return an account.");
-      for (const item of schedule) {
+      const installmentValues: Array<string | number> = [];
+      const installmentTuples = schedule.map((item, index) => {
+        const parameter = index * 6;
+        installmentValues.push(
+          createdAccount.id,
+          item.installmentNumber,
+          item.dueDate,
+          item.amount.toFixed(2),
+          item.principalAmount.toFixed(2),
+          item.interestAmount.toFixed(2),
+        );
+        return `($${parameter + 1},$${parameter + 2},$${parameter + 3},$${parameter + 4},$${parameter + 5},$${parameter + 6})`;
+      });
+      if (installmentTuples.length) {
         await client.query(
           `INSERT INTO group_loan_installments
              (account_id, installment_number, due_date, amount, principal_amount, interest_amount)
-           VALUES ($1,$2,$3,$4,$5,$6)`,
-          [
-            createdAccount.id,
-            item.installmentNumber,
-            item.dueDate,
-            item.amount.toFixed(2),
-            item.principalAmount.toFixed(2),
-            item.interestAmount.toFixed(2),
-          ],
+           VALUES ${installmentTuples.join(", ")}`,
+          installmentValues,
         );
       }
       const feeCents = Math.round(processingFee * 100);
@@ -1424,6 +1437,12 @@ export class GroupLoanRepository {
       throw new GroupLoanError("A valid repayment idempotency key is required.", 400);
     }
     const client = await pool.connect();
+    let released = false;
+    const releaseClient = () => {
+      if (released) return;
+      client.release();
+      released = true;
+    };
     try {
       await client.query("BEGIN");
       const account = await client.query<{ id: string }>(
@@ -1456,6 +1475,7 @@ export class GroupLoanRepository {
           throw new GroupLoanError("The idempotency key was already used for another repayment.", 409);
         }
         await client.query("COMMIT");
+        releaseClient();
         return (await GroupLoanRepository.getAccount(accountNumber))?.account ?? {};
       }
       const installments = await client.query<{
@@ -1519,6 +1539,7 @@ export class GroupLoanRepository {
           throw new GroupLoanError("The idempotency key was already used for another repayment.", 409);
         }
         await client.query("COMMIT");
+        releaseClient();
         return (await GroupLoanRepository.getAccount(accountNumber))?.account ?? {};
       }
       for (const allocation of allocations) {
@@ -1564,12 +1585,13 @@ export class GroupLoanRepository {
         );
       }
       await client.query("COMMIT");
+      releaseClient();
       return (await GroupLoanRepository.getAccount(accountNumber))?.account ?? {};
     } catch (error) {
-      await client.query("ROLLBACK");
+      if (!released) await client.query("ROLLBACK");
       throw error;
     } finally {
-      client.release();
+      releaseClient();
     }
   }
 
@@ -1582,44 +1604,53 @@ export class GroupLoanRepository {
       branch_name: string;
       principal: string | number;
       payable: string | number;
-      paid: string | number;
       outstanding: string | number;
       next_due_date: string | Date | null;
       next_instalment: string | number;
       days_past_due: number;
       frequency: string;
     }>(
-      `SELECT account.id, account.account_number, group_row.group_number AS group_id,
+      `WITH installment_totals AS (
+         SELECT installment.account_id,
+                SUM(installment.amount - installment.paid_amount)::numeric AS outstanding,
+                MIN(installment.due_date) FILTER (
+                  WHERE installment.paid_amount < installment.amount
+                ) AS next_due_date,
+                MIN(installment.amount - installment.paid_amount) FILTER (
+                  WHERE installment.paid_amount < installment.amount
+                ) AS next_instalment,
+                GREATEST(
+                  (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+                    - MIN(installment.due_date) FILTER (
+                      WHERE installment.due_date
+                          + COALESCE(NULLIF(account.account_data->>'gracePeriodDays', '')::int, 0)
+                          < (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
+                        AND installment.paid_amount < installment.amount
+                    ),
+                  0
+                )::int AS days_past_due
+         FROM group_loan_installments installment
+         JOIN group_loan_accounts account ON account.id = installment.account_id
+         GROUP BY installment.account_id, account.account_data
+       )
+       SELECT account.id, account.account_number, group_row.group_number AS group_id,
               group_row.name AS group_name, branch.name AS branch_name,
               account.principal, account.payable,
-              COALESCE((SELECT SUM(repayment.amount)
-                        FROM group_loan_repayments repayment
-                        WHERE repayment.account_id = account.id), 0) AS paid,
-              COALESCE((SELECT SUM(installment.amount - installment.paid_amount)
-                        FROM group_loan_installments installment
-                        WHERE installment.account_id = account.id), 0) AS outstanding,
-              (SELECT MIN(installment.due_date)
-               FROM group_loan_installments installment
-               WHERE installment.account_id = account.id
-                 AND installment.paid_amount < installment.amount) AS next_due_date,
-              (SELECT MIN(installment.amount - installment.paid_amount)
-               FROM group_loan_installments installment
-               WHERE installment.account_id = account.id
-                 AND installment.paid_amount < installment.amount) AS next_instalment,
-              COALESCE((SELECT GREATEST(
-                 (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
-                 - MIN(installment.due_date), 0)
-               FROM group_loan_installments installment
-               WHERE installment.account_id = account.id
-                 AND installment.due_date + COALESCE(NULLIF(account.account_data->>'gracePeriodDays', '')::int, 0) <
-                   (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata')::date
-                 AND installment.paid_amount < installment.amount), 0) AS days_past_due,
+              COALESCE(installments.outstanding, 0) AS outstanding,
+              installments.next_due_date, installments.next_instalment,
+              COALESCE(installments.days_past_due, 0) AS days_past_due,
               COALESCE(account.account_data->>'frequency', 'Monthly') AS frequency
        FROM group_loan_accounts account
        JOIN group_loan_applications application ON application.id = account.application_id
        JOIN loan_groups group_row ON group_row.id = application.group_id
        JOIN branches branch ON branch.id = group_row.branch_id
+       LEFT JOIN installment_totals installments ON installments.account_id = account.id
+       WHERE NOT $1::boolean OR (
+         COALESCE(installments.outstanding, 0) > 0
+         AND COALESCE(installments.days_past_due, 0) > 0
+       )
        ORDER BY account.created_at DESC`,
+      [overdueOnly],
     );
     return result.rows
       .map((row) => {
@@ -1645,7 +1676,6 @@ export class GroupLoanRepository {
           daysOverdue: row.days_past_due,
           status,
         };
-      })
-      .filter((loan) => !overdueOnly || loan.status === "Overdue");
+      });
   }
 }
