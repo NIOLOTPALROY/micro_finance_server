@@ -390,7 +390,9 @@ describe("personal loan application transition gating", () => {
       } as never)
       .mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
     const previousKey = process.env.MEMBER_DATA_ENCRYPTION_KEY;
+    const previousWhatsAppSetting = process.env.WHATSAPP_NOTIFICATIONS_ENABLED;
     process.env.MEMBER_DATA_ENCRYPTION_KEY = encryptionKey.toString("hex");
+    process.env.WHATSAPP_NOTIFICATIONS_ENABLED = "true";
 
     try {
       const account = await PersonalLoanAccountRepository.createFromApprovedApplication(
@@ -410,6 +412,8 @@ describe("personal loan application transition gating", () => {
       accountQueries.mockRestore();
       if (previousKey === undefined) delete process.env.MEMBER_DATA_ENCRYPTION_KEY;
       else process.env.MEMBER_DATA_ENCRYPTION_KEY = previousKey;
+      if (previousWhatsAppSetting === undefined) delete process.env.WHATSAPP_NOTIFICATIONS_ENABLED;
+      else process.env.WHATSAPP_NOTIFICATIONS_ENABLED = previousWhatsAppSetting;
     }
   });
 
