@@ -11,6 +11,7 @@ export interface ManualUpiClaim {
   memberName: string;
   memberNumber: string;
   amount: number;
+  selectedInstallmentNumber: number | null;
   utr: string;
   status: ManualUpiClaimStatus;
   payerUpiId: string | null;
@@ -30,6 +31,7 @@ interface ClaimRow extends QueryResultRow {
   member_name: string;
   member_number: string;
   amount: string | number;
+  selected_installment_number: number | null;
   utr: string;
   status: ManualUpiClaimStatus;
   payer_upi_id: string | null;
@@ -68,6 +70,7 @@ function toClaim(row: ClaimRow): ManualUpiClaim {
     memberName: row.member_name,
     memberNumber: row.member_number,
     amount: Number(row.amount),
+    selectedInstallmentNumber: row.selected_installment_number,
     utr: row.utr,
     status: row.status,
     payerUpiId: row.payer_upi_id,
@@ -84,7 +87,8 @@ const claimSelect = `
   SELECT claim.id, claim.account_id, account.account_number, claim.member_id,
          COALESCE(member.name, '') AS member_name,
          COALESCE(member.member_number, '') AS member_number,
-         claim.amount, claim.utr, claim.status, claim.payer_upi_id,
+         claim.amount, claim.selected_installment_number, claim.utr,
+         claim.status, claim.payer_upi_id,
          claim.payer_name, claim.member_note, claim.created_at,
          claim.reviewed_by_name, claim.reviewed_at, claim.rejection_reason
   FROM personal_loan_upi_payment_claims claim
@@ -97,6 +101,7 @@ export class ManualUpiPaymentRepository {
     input: {
       accountNumber: string;
       amount: number;
+      installmentNumber?: number;
       utr: string;
       payerUpiId?: string;
       payerName?: string;
@@ -132,15 +137,52 @@ export class ManualUpiPaymentRepository {
         throw new ManualUpiPaymentError("Loan account not found.", 404);
       }
 
+      if (
+        input.installmentNumber !== undefined &&
+        (!Number.isSafeInteger(input.installmentNumber) || input.installmentNumber <= 0)
+      ) {
+        throw new ManualUpiPaymentError("Choose a valid installment.", 400);
+      }
+      const selectedInstallmentNumber = input.installmentNumber ?? (
+        await client.query<{ installment_number: number }>(
+          `SELECT installment_number
+           FROM personal_loan_installments
+           WHERE account_id = $1 AND paid_amount < amount
+           ORDER BY installment_number
+           LIMIT 1`,
+          [account.rows[0].id],
+        )
+      ).rows[0]?.installment_number;
+      if (selectedInstallmentNumber === undefined) {
+        throw new ManualUpiPaymentError("There are no unpaid installments for this loan.", 400);
+      }
+      const selectedInstallment = await client.query(
+        `SELECT installment_number
+         FROM personal_loan_installments
+         WHERE account_id = $1
+           AND installment_number = $2
+           AND paid_amount < amount
+         FOR UPDATE`,
+        [account.rows[0].id, selectedInstallmentNumber],
+      );
+      if (!selectedInstallment.rows[0]) {
+        throw new ManualUpiPaymentError("The selected installment is already paid or unavailable.", 400);
+      }
+
       const due = await client.query<{ due: string | number }>(
         `SELECT COALESCE(SUM(amount - paid_amount), 0) AS due
          FROM personal_loan_installments
-         WHERE account_id = $1`,
-        [account.rows[0].id],
+         WHERE account_id = $1
+           AND installment_number >= $2
+           AND paid_amount < amount`,
+        [account.rows[0].id, selectedInstallmentNumber],
       );
-      if (paymentCents / 100 > Number(due.rows[0]?.due ?? 0) + 1e-8) {
+      const availableCents = Math.round(
+        (Number(due.rows[0]?.due ?? 0) + Number.EPSILON) * 100,
+      );
+      if (paymentCents > availableCents) {
         throw new ManualUpiPaymentError(
-          "Payment amount cannot be more than the outstanding loan balance.",
+          "Payment amount exceeds the outstanding balance from the selected installment onward.",
           400,
         );
       }
@@ -158,13 +200,15 @@ export class ManualUpiPaymentRepository {
 
       const insert = await client.query<{ id: string }>(
         `INSERT INTO personal_loan_upi_payment_claims
-           (account_id, member_id, amount, utr, payer_upi_id, payer_name, member_note)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+           (account_id, member_id, amount, selected_installment_number,
+            utr, payer_upi_id, payer_name, member_note)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          RETURNING id`,
         [
           account.rows[0].id,
           memberId,
           (paymentCents / 100).toFixed(2),
+          selectedInstallmentNumber,
           utr,
           input.payerUpiId?.trim() || null,
           input.payerName?.trim() || null,
@@ -259,6 +303,7 @@ export class ManualUpiPaymentRepository {
       const allocations = allocateInstallmentPayment(
         installments.rows,
         cents(Number(row.amount)),
+        row.selected_installment_number ?? undefined,
       );
 
       await client.query(

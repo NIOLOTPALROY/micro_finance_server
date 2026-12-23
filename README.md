@@ -34,8 +34,9 @@ repayments, and collections are not implemented yet. The `users` table is the
 identity table for every role, including `member`; member personal information,
 address, family/financial, KYC, nominee, bank, and other registration sections
 are stored in their own related tables rather than on the account row or in a
-separate `members` table. Newly registered members do not have login credentials
-until they are activated.
+separate `members` table. Staff provide a required initial password when
+registering a member and hand it to them securely; the password is never
+included in email.
 Member records are assigned to the active default branch named
 **Microfinance**, or to another active branch selected during registration.
 
@@ -194,6 +195,8 @@ and create a development-only environment file at
 | `PORT` | HTTP port | `3001` |
 | `HOST` | Address to bind the server to | `0.0.0.0` |
 | `NODE_ENV` | Runtime environment | `development` |
+| `RESEND_API_KEY` | Server-side API key from the Resend dashboard | Required for email |
+| `RESEND_FROM` | Verified sender address on your Resend sending domain | Required for email |
 
 The application and migration tool load `DATABASE_URL` from `.env`. In CI and
 deployment, provide it as an environment variable or secret.
@@ -300,37 +303,28 @@ optional and default to `expenses/receipts` and the configured document limit.
 Expense totals include GST. New submissions always start Pending with zero
 approved and paid amounts; this API does not execute payments.
 
-## WhatsApp loan notifications
+## Member passwords and email notifications
 
-The API sends WhatsApp utility templates through LeminAi for accepted personal
-loan applications, completed disbursements, and repayment reminders three days
-before an installment is due. Apply migration
-`023_whatsapp_notification_outbox.sql` before starting the notification worker.
+Members sign in with their registered mobile number and password using
+`POST /api/auth/login`. Staff set a required initial password during
+registration and hand it to the member securely. Member passwords must be
+4-8 characters. No registration email is sent. Staff with `members.update` can
+set a new password for an existing member.
 
-In LeminAi, activate WhatsApp API and make sure the
-`loan_application_accepted`, `loan_disbursed`, and `payment_due_reminder`
-templates are approved. The API uses
-`POST https://app.leminai.com/api/v1/messages/template` with a Bearer API key.
-Configure `LEMINAI_API_KEY` using the key from the LeminAi dashboard, and set
-`WHATSAPP_TEMPLATE_LANGUAGE` to the exact language code shown for the approved
-templates (for example, `en_US`). Keep `WHATSAPP_NOTIFICATIONS_ENABLED=false`
-until the credentials, template names, and language are verified; then enable
-it. Keep the API key only in the backend environment, never in the frontend or
-logs.
+Accepted loan applications, disbursements, and installment reminders are
+delivered by the Resend email outbox. Configure `RESEND_API_KEY` and
+`RESEND_FROM`. Create an API key in the Resend dashboard and verify your
+sending domain; use an address on that verified domain for `RESEND_FROM`.
+Keep the API key only in the backend environment.
+Without Resend configuration, queued notifications remain pending. Members
+need a registered email address to receive notifications. Reminder emails are
+queued after 09:00 Asia/Kolkata time for unpaid installments due three days
+later.
 
-Member mobile-app activation also sends an authentication OTP through LeminAi.
-Approve an authentication template with one body parameter for the six-digit
-code, then configure `LEMINAI_MEMBER_OTP_TEMPLATE_NAME` to its exact name and
-`MEMBER_OTP_SECRET` to a unique random secret of at least 32 characters. Keep
-the language set to the template's approved language. Activation is sent only
-to the member's registered mobile when WhatsApp consent is recorded.
-
-Notifications are queued transactionally and delivered by a retrying outbox
-worker. The worker checks the member's current WhatsApp consent before sending.
-Members with withdrawn consent are skipped. Repayment reminders use the
-Asia/Kolkata business date and are queued after 09:00 for unpaid installments
-due three days later. A `sent` outbox status means LeminAi accepted the
-request; delivery receipts are not currently tracked by the backend.
+Migration `040_email_notifications_and_member_passwords.sql` creates the email
+outbox and removes WhatsApp delivery/log tables, OTP tables, and WhatsApp
+consent data. Applying it permanently deletes those existing records; back up
+the database first if they need to be retained.
 
 Personal-loan applications use two approval stages. `POST
 /api/personal-loan-applications/{id}/decision` accepts either
@@ -349,11 +343,8 @@ before the second-stage approval can create an account.
 
 The mobile app has separate member and agent sign-in flows:
 
-1. Members request a WhatsApp code with
-   `POST /api/auth/member-login/request` and sign in with
-   `POST /api/auth/member-login/verify`. Codes expire after 10 minutes, allow
-   five attempts, and are limited to three requests per hour with a 60-second
-   cooldown. Members must have WhatsApp communication consent.
+1. Members sign in with their registered mobile number and password at
+   `POST /api/auth/login`.
 2. Agents sign in with their registered employee mobile number and password
    using `POST /api/auth/agent/login`.
 3. Retain the HttpOnly session cookie using a React Native cookie manager.
@@ -432,6 +423,28 @@ Migrations are in `src/db/migrations/`:
      for recurring expenses.
 29. `029_member_activation_otps.sql` — stores hashed, expiring member account
      activation codes and attempt limits.
+30. `030_manual_upi_payment_claims.sql` — stores member UPI payment claims and
+their review state.
+31. `031_group_loans.sql` — adds group-loan application, account, and repayment
+storage.
+32. `032_group_loan_group_fields.sql` — adds group and center fields to group
+loan records.
+33. `033_recurring_deposits.sql` — stores recurring member deposit schedules and
+collection records.
+34. `034_group_loan_workflows.sql` — adds group-loan verification and approval
+workflow state.
+35. `035_increase_disbursement_proof_file_size.sql` — increases the allowed
+group-loan disbursement proof size.
+36. `036_member_login_otps.sql` — stores hashed, expiring member sign-in codes.
+37. `037_expand_employee_permissions.sql` — adds permissions for reports and
+other employee features.
+38. `038_whatsapp_delivery_logs.sql` — stores WhatsApp message status,
+template values, provider IDs, attempts, and failure details.
+39. `039_upi_claim_installment_selection.sql` — stores the installment selected
+for a member UPI claim so verified payments allocate from that installment
+forward.
+40. `040_email_notifications_and_member_passwords.sql` — adds the member email
+outbox and removes legacy WhatsApp notification and member OTP storage.
 
 Run migrations with:
 

@@ -4,7 +4,6 @@ import { createHash } from 'crypto';
 import { getTestApp } from '../utils/test/setup';
 import { seedDatabase } from '../utils/test/db';
 import { AuthUserRepository } from '../modules/auth/auth.repository';
-import * as memberLoginOtpService from '../modules/auth/member-login-otp.service';
 import { pool } from '../shared/database/pool';
 
 function getSessionCookie(response: { headers: Record<string, string | string[] | undefined> }): string {
@@ -48,12 +47,9 @@ describe('Auth Functionality', () => {
     expect(specification.paths?.['/api/auth/logout']?.post?.tags).toContain(
       'Mobile app authentication',
     );
-    expect(specification.paths?.['/api/auth/member-activation/request']?.post?.summary)
-      .toBe('Request a member account activation code');
-    expect(specification.paths?.['/api/auth/member-login/request']?.post?.summary)
-      .toBe('Request a member sign-in code');
-    expect(specification.paths?.['/api/auth/member-login/verify']?.post?.summary)
-      .toBe('Sign in a member with WhatsApp OTP');
+    expect(specification.paths?.['/api/auth/member-activation/request']).toBeUndefined();
+    expect(specification.paths?.['/api/auth/member-login/request']).toBeUndefined();
+    expect(specification.paths?.['/api/auth/member-login/verify']).toBeUndefined();
     expect(specification.paths?.['/api/auth/agent/login']?.post?.summary)
       .toBe('Sign in an agent with mobile number and password');
   });
@@ -70,7 +66,7 @@ describe('Auth Functionality', () => {
       const res = await request(app.server).post('/api/auth/login').send(admin);
 
       expect(res.status).toBe(200);
-      expect(res.body).toHaveProperty('message', 'Logged in successfully');
+      expect(res.body).toHaveProperty('message', 'Signed in successfully.');
       expect(res.body).toHaveProperty('user');
       expect(res.body.user).toHaveProperty('email', admin.email);
       expect(res.body.user).toHaveProperty('role', 'admin');
@@ -86,7 +82,7 @@ describe('Auth Functionality', () => {
       });
 
     expect(res.status).toBe(401);
-    expect(res.body).toHaveProperty('error', 'Invalid email or password');
+    expect(res.body).toHaveProperty('error', 'Invalid email or password.');
   });
 
   it('should prevent login for non-existent user', async () => {
@@ -98,10 +94,10 @@ describe('Auth Functionality', () => {
       });
 
     expect(res.status).toBe(401);
-    expect(res.body).toHaveProperty('error', 'Invalid email or password');
+    expect(res.body).toHaveProperty('error', 'Invalid email or password.');
   });
 
-  it('allows an activated member to log in with their registered mobile number', async () => {
+  it('allows a registered member to log in with their registered mobile number and password', async () => {
     const mobile = '9000000000';
     const member = {
       id: '00000000-0000-4000-8000-000000000004',
@@ -133,77 +129,6 @@ describe('Auth Functionality', () => {
       });
     } finally {
       findMemberByMobile.mockRestore();
-    }
-  });
-
-  it('requests a member sign-in code without revealing account eligibility', async () => {
-    const requestOtp = vi
-      .spyOn(memberLoginOtpService, 'requestMemberLoginOtp')
-      .mockResolvedValue();
-
-    try {
-      const response = await request(app.server)
-        .post('/api/auth/member-login/request')
-        .send({ mobile: '9000000000' });
-
-      expect(response.status).toBe(200);
-      expect(response.body.message).toContain('If the member is eligible');
-      expect(requestOtp).toHaveBeenCalledWith('9000000000');
-    } finally {
-      requestOtp.mockRestore();
-    }
-  });
-
-  it('starts a member session after a valid WhatsApp sign-in code', async () => {
-    const memberId = '00000000-0000-4000-8000-000000000004';
-    const verifyOtp = vi
-      .spyOn(memberLoginOtpService, 'verifyMemberLoginOtp')
-      .mockResolvedValue(memberId);
-    const findById = vi.spyOn(AuthUserRepository, 'findById').mockResolvedValue({
-      id: memberId,
-      email: null,
-      name: 'Member User',
-      password_hash: null,
-      role: 'member',
-      member_status: 'approved',
-      created_at: new Date(),
-      updated_at: new Date(),
-    });
-
-    try {
-      const response = await request(app.server)
-        .post('/api/auth/member-login/verify')
-        .send({ mobile: '9000000000', code: '123456' });
-
-      expect(verifyOtp).toHaveBeenCalledWith('9000000000', '123456');
-      expect(response.status).toBe(200);
-      expect(response.body.user).toMatchObject({
-        id: memberId,
-        name: 'Member User',
-        role: 'member',
-        permissions: [],
-      });
-      expect(response.headers['set-cookie']).toBeDefined();
-    } finally {
-      verifyOtp.mockRestore();
-      findById.mockRestore();
-    }
-  });
-
-  it('rejects an invalid member sign-in code', async () => {
-    const verifyOtp = vi
-      .spyOn(memberLoginOtpService, 'verifyMemberLoginOtp')
-      .mockResolvedValue(null);
-
-    try {
-      const response = await request(app.server)
-        .post('/api/auth/member-login/verify')
-        .send({ mobile: '9000000000', code: '123456' });
-
-      expect(response.status).toBe(401);
-      expect(response.body.error).toBe('Invalid or expired sign-in code.');
-    } finally {
-      verifyOtp.mockRestore();
     }
   });
 
@@ -266,22 +191,6 @@ describe('Auth Functionality', () => {
     }
   });
 
-  it('reports missing OTP signing configuration without looking up a member', async () => {
-    const originalSecret = process.env.MEMBER_OTP_SECRET;
-    delete process.env.MEMBER_OTP_SECRET;
-    try {
-      const response = await request(app.server)
-        .post('/api/auth/member-activation/request')
-        .send({ mobile: '9000000000' });
-
-      expect(response.status).toBe(503);
-      expect(response.body.error).toContain('MEMBER_OTP_SECRET');
-    } finally {
-      if (originalSecret === undefined) delete process.env.MEMBER_OTP_SECRET;
-      else process.env.MEMBER_OTP_SECRET = originalSecret;
-    }
-  });
-
   it('should prevent an inactive member from logging in', async () => {
     const email = 'inactive-member@example.com';
     const findByEmail = vi
@@ -304,7 +213,7 @@ describe('Auth Functionality', () => {
 
       expect(findByEmail).toHaveBeenCalledWith(email);
       expect(response.status).toBe(401);
-      expect(response.body).toHaveProperty('error', 'Invalid email or password');
+      expect(response.body).toHaveProperty('error', 'Invalid email or password.');
     } finally {
       findByEmail.mockRestore();
     }

@@ -1,6 +1,12 @@
 import { pool } from "../../shared/database/pool";
 import type { UserRole } from "./auth.types";
-import { normalizeMobileNumber } from "./member-otp-crypto";
+
+function normalizeMobileNumber(mobile: string): string {
+  const digits = mobile.replace(/\D/g, "");
+  return digits.length === 12 && digits.startsWith("91")
+    ? digits.slice(2)
+    : digits;
+}
 
 export interface User {
   id: string;

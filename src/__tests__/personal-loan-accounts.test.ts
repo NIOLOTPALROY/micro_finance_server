@@ -115,6 +115,27 @@ describe("personal loan account calculations", () => {
     ]);
   });
 
+  it("allocates from the selected installment and carries extra into later installments", () => {
+    const allocations = allocateInstallmentPayment([
+      { installment_number: 1, amount: "10.00", paid_amount: "0.00" },
+      { installment_number: 2, amount: "10.00", paid_amount: "2.00" },
+      { installment_number: 3, amount: "10.00", paid_amount: "0.00" },
+    ], 1500, 2);
+
+    expect(allocations).toEqual([
+      { installmentNumber: 2, paidAmountCents: 1000, status: "Paid" },
+      { installmentNumber: 3, paidAmountCents: 700, status: "Partial" },
+    ]);
+  });
+
+  it("rejects amounts larger than the selected and following installment balance", () => {
+    expect(() => allocateInstallmentPayment([
+      { installment_number: 1, amount: "10.00", paid_amount: "0.00" },
+      { installment_number: 2, amount: "10.00", paid_amount: "0.00" },
+      { installment_number: 3, amount: "10.00", paid_amount: "0.00" },
+    ], 2001, 2)).toThrowError(PersonalLoanAccountError);
+  });
+
   it("rejects repayments above the installment balance", () => {
     expect(() => allocateInstallmentPayment([
       { installment_number: 1, amount: "10.00", paid_amount: "2.00" },
@@ -390,9 +411,7 @@ describe("personal loan application transition gating", () => {
       } as never)
       .mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
     const previousKey = process.env.MEMBER_DATA_ENCRYPTION_KEY;
-    const previousWhatsAppSetting = process.env.WHATSAPP_NOTIFICATIONS_ENABLED;
     process.env.MEMBER_DATA_ENCRYPTION_KEY = encryptionKey.toString("hex");
-    process.env.WHATSAPP_NOTIFICATIONS_ENABLED = "true";
 
     try {
       const account = await PersonalLoanAccountRepository.createFromApprovedApplication(
@@ -405,15 +424,13 @@ describe("personal loan application transition gating", () => {
       expect(update?.[0]).toContain("disbursement_decision = 'Approved'");
       expect(update?.[0]).toContain("disbursement_decision_by = $3");
       expect(update?.[1]).toEqual(expect.arrayContaining([actorId, "Reviewer"]));
-      expect(client.query.mock.calls[7]?.[0]).toContain("INSERT INTO whatsapp_notification_outbox");
+      expect(client.query.mock.calls[7]?.[0]).toContain("INSERT INTO email_notification_outbox");
       expect(client.query.mock.calls[8]?.[0]).toBe("COMMIT");
     } finally {
       connect.mockRestore();
       accountQueries.mockRestore();
       if (previousKey === undefined) delete process.env.MEMBER_DATA_ENCRYPTION_KEY;
       else process.env.MEMBER_DATA_ENCRYPTION_KEY = previousKey;
-      if (previousWhatsAppSetting === undefined) delete process.env.WHATSAPP_NOTIFICATIONS_ENABLED;
-      else process.env.WHATSAPP_NOTIFICATIONS_ENABLED = previousWhatsAppSetting;
     }
   });
 
