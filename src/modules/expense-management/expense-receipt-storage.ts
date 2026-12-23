@@ -91,8 +91,8 @@ function getConfig(): ReceiptStorageConfig {
     cachedClient = { region, client: new S3Client({ region }) };
   }
   const maxBytes = process.env.AWS_S3_MAX_EXPENSE_RECEIPT_BYTES?.trim()
-    ? positiveInteger("AWS_S3_MAX_EXPENSE_RECEIPT_BYTES", 10 * 1024 * 1024)
-    : positiveInteger("AWS_S3_MAX_DOCUMENT_BYTES", 10 * 1024 * 1024);
+    ? positiveInteger("AWS_S3_MAX_EXPENSE_RECEIPT_BYTES", 20 * 1024 * 1024)
+    : positiveInteger("AWS_S3_MAX_DOCUMENT_BYTES", 20 * 1024 * 1024);
 
   return {
     bucket,

@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { requireRole } from "../auth/auth.middleware";
+import { requirePermission } from "../auth/auth.middleware";
 import { EmployeeRepository } from "./employee.repository";
 import { EmployeeBankEncryptionConfigurationError } from "./employee-bank-data";
 import {
@@ -86,7 +86,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Body: CreateEmployeeInput }>(
     "/employees",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("employees.create"),
       schema: {
         summary: "Create an employee",
         description:
@@ -110,6 +110,10 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req, reply) => {
+      await requirePermission("branches.read")(req, reply);
+      if (reply.sent) return;
+      await requirePermission("employees.permissions.manage")(req, reply);
+      if (reply.sent) return;
       const actorId = req.session.userId;
       if (!actorId) {
         return reply.status(401).send({ error: "Not authenticated" });
@@ -127,7 +131,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.get(
     "/employees",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("employees.read"),
       schema: {
         summary: "List employees",
         description:
@@ -142,7 +146,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: EmployeeIdParams }>(
     "/employees/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("employees.read"),
       schema: {
         summary: "Get an employee",
         description:
@@ -179,10 +183,18 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: EmployeeDocumentParams }>(
     "/employees/:id/documents/:type/download",
     {
-      preHandler: requireRole("admin"),
+      preHandler: [
+        requirePermission("employees.read"),
+        async (req, reply) => requirePermission(
+          req.params.type === "offer"
+            ? "hr.offer_letters.read"
+            : "hr.joining_letters.read",
+        )(req, reply),
+      ],
       schema: {
         summary: "Download an employee HR document",
-        description: "Returns a short-lived URL for a privately stored generated offer or joining PDF.",
+        description:
+          "Returns a short-lived URL for a privately stored generated offer or joining PDF. Requires employees.read and the matching offer-letter or joining-letter read permission.",
         tags: ["Employee management"],
         params: employeeDocumentParamsSchema,
         response: {
@@ -218,7 +230,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: EmployeeIdParams; Body: UpdateEmployeeInput }>(
     "/employees/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("employees.update"),
       schema: {
         summary: "Update an employee",
         description:
@@ -248,6 +260,18 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
       },
     },
     async (req, reply) => {
+      if (req.body.branch_id !== undefined) {
+        await requirePermission("branches.read")(req, reply);
+        if (reply.sent) return;
+      }
+      if (req.body.permissions !== undefined) {
+        await requirePermission("employees.permissions.manage")(req, reply);
+        if (reply.sent) return;
+      }
+      if (req.body.status !== undefined) {
+        await requirePermission("employees.status.manage")(req, reply);
+        if (reply.sent) return;
+      }
       const actorId = req.session.userId;
       if (!actorId) {
         return reply.status(401).send({ error: "Not authenticated" });
@@ -271,7 +295,7 @@ export async function employeeRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: EmployeeIdParams }>(
     "/employees/:id",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("employees.deactivate"),
       schema: {
         summary: "Deactivate an employee",
         description:

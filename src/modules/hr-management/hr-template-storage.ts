@@ -216,7 +216,7 @@ function getStorageConfig(): StorageConfig {
     bucket,
     templatePrefix,
     documentPrefix,
-    maxBytes: positiveInteger("AWS_S3_MAX_HR_PDF_BYTES", 10 * 1024 * 1024),
+    maxBytes: positiveInteger("AWS_S3_MAX_HR_PDF_BYTES", 20 * 1024 * 1024),
     uploadExpiresIn: expiry("AWS_S3_UPLOAD_URL_TTL_SECONDS"),
     downloadExpiresIn: expiry("AWS_S3_DOWNLOAD_URL_TTL_SECONDS"),
     client: cachedClient.client,

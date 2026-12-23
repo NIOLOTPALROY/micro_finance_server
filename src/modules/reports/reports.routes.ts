@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply } from "fastify";
 import { requirePermission } from "../auth/auth.middleware";
 import { ReportQueryError, ReportsRepository } from "./reports.repository";
 import type { ReportQuery } from "./reports.types";
@@ -48,7 +48,7 @@ const reportQuerySchema = {
   },
 } as const;
 
-const endpoints: Array<{ id: string; path: string; expenseData?: boolean }> = [
+const endpoints: Array<{ id: string; path: string }> = [
   { id: "loan-disbursement", path: "/reports/loans/disbursement" },
   { id: "active-closed-loans", path: "/reports/loans/portfolio" },
   { id: "loan-application-status", path: "/reports/loans/applications/status" },
@@ -61,20 +61,9 @@ const endpoints: Array<{ id: string; path: string; expenseData?: boolean }> = [
   { id: "branch-performance", path: "/reports/branches/performance" },
   { id: "employee-performance", path: "/reports/employees/performance" },
   { id: "income-report", path: "/reports/financial/income" },
-  { id: "cash-book", path: "/reports/financial/cash-book", expenseData: true },
-  { id: "profit-loss", path: "/reports/financial/profit-loss", expenseData: true },
+  { id: "cash-book", path: "/reports/financial/cash-book" },
+  { id: "profit-loss", path: "/reports/financial/profit-loss" },
 ];
-
-async function requireAllPermissions(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  permissions: string[],
-): Promise<void> {
-  for (const permission of permissions) {
-    await requirePermission(permission)(request, reply);
-    if (reply.sent) return;
-  }
-}
 
 function sendReportError(error: unknown, reply: FastifyReply): unknown {
   if (error instanceof ReportQueryError) {
@@ -85,7 +74,7 @@ function sendReportError(error: unknown, reply: FastifyReply): unknown {
 
 export async function reportsRoutes(app: FastifyInstance): Promise<void> {
   app.get("/reports/filter-options", {
-    preHandler: requirePermission("personal_loans.read"),
+    preHandler: requirePermission("reports.read"),
     schema: {
       summary: "List branch and employee report filters",
       tags: ["Reports"],
@@ -97,13 +86,7 @@ export async function reportsRoutes(app: FastifyInstance): Promise<void> {
     app.get<{ Querystring: ReportQuery }>(
       endpoint.path,
       {
-        preHandler: (request, reply) => requireAllPermissions(
-          request,
-          reply,
-          endpoint.expenseData
-            ? ["personal_loans.read", "expenses.read"]
-            : ["personal_loans.read"],
-        ),
+        preHandler: requirePermission("reports.read"),
         schema: {
           summary: `Run ${endpoint.id.replaceAll("-", " ")} report`,
           description:

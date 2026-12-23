@@ -52,7 +52,7 @@ const proofUploadBodySchema = {
   properties: {
     fileName: { type: "string", minLength: 1, maxLength: 255 },
     contentType: { type: "string", enum: ["image/jpeg", "image/png", "image/webp"] },
-    fileSize: { type: "integer", minimum: 1, maximum: 10485760 },
+    fileSize: { type: "integer", minimum: 1, maximum: 20971520 },
   },
 } as const;
 
@@ -199,13 +199,13 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
       preHandler: [
         authenticate,
         requireRole("employee"),
-        requirePermission("personal_loans.update"),
+        requirePermission("personal_loans.disbursement_proof.upload"),
       ],
       schema: {
         tags: ["Mobile loan agent"],
         summary: "Create a private S3 upload for loan disbursement proof",
         description:
-          "Returns a short-lived S3 POST form. Upload the image directly to S3 using the returned URL and fields, then call the complete endpoint with proofId. Only active employees with personal_loans.update can upload JPEG, PNG, or WebP images up to 10 MiB for applications in Pending Disbursement. Send the sessionId cookie from POST /auth/login.",
+          "Returns a short-lived S3 POST form. Upload the image directly to S3 using the returned URL and fields, then call the complete endpoint with proofId. Only active employees with personal_loans.disbursement_proof.upload can upload JPEG, PNG, or WebP images up to 20 MiB for applications in Pending Disbursement. Send the sessionId cookie from POST /auth/login.",
         security: [{ sessionCookie: [] }],
         params: paramsSchema,
         body: proofUploadBodySchema,
@@ -266,13 +266,13 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
       preHandler: [
         authenticate,
         requireRole("employee"),
-        requirePermission("personal_loans.update"),
+        requirePermission("personal_loans.disbursement_proof.upload"),
       ],
       schema: {
         tags: ["Mobile loan agent"],
         summary: "Verify and complete the S3 proof image upload",
         description:
-          "Call this after uploading the file to the S3 URL returned by the upload endpoint. Checks the exact object for file size, server-side encryption, and image signature; the final proof object is copied to an immutable private key and tracked against the application. Requires an active employee with personal_loans.update and the sessionId cookie.",
+          "Call this after uploading the file to the S3 URL returned by the upload endpoint. Checks the exact object for file size, server-side encryption, and image signature; the final proof object is copied to an immutable private key and tracked against the application. Requires an active employee with personal_loans.disbursement_proof.upload and the sessionId cookie.",
         security: [{ sessionCookie: [] }],
         params: paramsSchema,
         body: proofCompleteBodySchema,
@@ -303,13 +303,13 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
       preHandler: [
         authenticate,
         requireRole("employee"),
-        requirePermission("personal_loans.update"),
+        requirePermission("personal_loans.disbursement_proof.upload"),
       ],
       schema: {
         tags: ["Mobile loan agent"],
         summary: "Upload loan disbursement proof through the API",
         description:
-          "Send one multipart/form-data file field named file. The API validates the image and stores it in the private S3 bucket, then verifies and records the completed proof. This avoids direct device-to-S3 networking. Only JPEG, PNG, or WebP images up to 10 MiB are accepted. Requires an active employee with personal_loans.update and the sessionId cookie.",
+          "Send one multipart/form-data file field named file. The API validates the image and stores it in the private S3 bucket, then verifies and records the completed proof. This avoids direct device-to-S3 networking. Only JPEG, PNG, or WebP images up to 20 MiB are accepted. Requires an active employee with personal_loans.disbursement_proof.upload and the sessionId cookie.",
         security: [{ sessionCookie: [] }],
         params: paramsSchema,
         response: {
@@ -370,7 +370,7 @@ export async function personalLoanAgentRoutes(app: FastifyInstance): Promise<voi
   typedApp.get<{ Params: { id: string } }>(
     "/personal-loan-applications/:id/disbursement-proof",
     {
-      preHandler: [authenticate, requirePermission("personal_loans.read")],
+      preHandler: [authenticate, requirePermission("personal_loans.disbursement_proof.read")],
       schema: {
         tags: ["Personal loan applications"],
         summary: "Get the current disbursement proof image",

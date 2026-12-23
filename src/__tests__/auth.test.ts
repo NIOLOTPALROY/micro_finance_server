@@ -4,6 +4,8 @@ import { createHash } from 'crypto';
 import { getTestApp } from '../utils/test/setup';
 import { seedDatabase } from '../utils/test/db';
 import { AuthUserRepository } from '../modules/auth/auth.repository';
+import * as memberLoginOtpService from '../modules/auth/member-login-otp.service';
+import { pool } from '../shared/database/pool';
 
 function getSessionCookie(response: { headers: Record<string, string | string[] | undefined> }): string {
   const cookie = response.headers['set-cookie'];
@@ -48,6 +50,12 @@ describe('Auth Functionality', () => {
     );
     expect(specification.paths?.['/api/auth/member-activation/request']?.post?.summary)
       .toBe('Request a member account activation code');
+    expect(specification.paths?.['/api/auth/member-login/request']?.post?.summary)
+      .toBe('Request a member sign-in code');
+    expect(specification.paths?.['/api/auth/member-login/verify']?.post?.summary)
+      .toBe('Sign in a member with WhatsApp OTP');
+    expect(specification.paths?.['/api/auth/agent/login']?.post?.summary)
+      .toBe('Sign in an agent with mobile number and password');
   });
 
   it('should allow an admin to log in', async () => {
@@ -125,6 +133,136 @@ describe('Auth Functionality', () => {
       });
     } finally {
       findMemberByMobile.mockRestore();
+    }
+  });
+
+  it('requests a member sign-in code without revealing account eligibility', async () => {
+    const requestOtp = vi
+      .spyOn(memberLoginOtpService, 'requestMemberLoginOtp')
+      .mockResolvedValue();
+
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/member-login/request')
+        .send({ mobile: '9000000000' });
+
+      expect(response.status).toBe(200);
+      expect(response.body.message).toContain('If the member is eligible');
+      expect(requestOtp).toHaveBeenCalledWith('9000000000');
+    } finally {
+      requestOtp.mockRestore();
+    }
+  });
+
+  it('starts a member session after a valid WhatsApp sign-in code', async () => {
+    const memberId = '00000000-0000-4000-8000-000000000004';
+    const verifyOtp = vi
+      .spyOn(memberLoginOtpService, 'verifyMemberLoginOtp')
+      .mockResolvedValue(memberId);
+    const findById = vi.spyOn(AuthUserRepository, 'findById').mockResolvedValue({
+      id: memberId,
+      email: null,
+      name: 'Member User',
+      password_hash: null,
+      role: 'member',
+      member_status: 'approved',
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/member-login/verify')
+        .send({ mobile: '9000000000', code: '123456' });
+
+      expect(verifyOtp).toHaveBeenCalledWith('9000000000', '123456');
+      expect(response.status).toBe(200);
+      expect(response.body.user).toMatchObject({
+        id: memberId,
+        name: 'Member User',
+        role: 'member',
+        permissions: [],
+      });
+      expect(response.headers['set-cookie']).toBeDefined();
+    } finally {
+      verifyOtp.mockRestore();
+      findById.mockRestore();
+    }
+  });
+
+  it('rejects an invalid member sign-in code', async () => {
+    const verifyOtp = vi
+      .spyOn(memberLoginOtpService, 'verifyMemberLoginOtp')
+      .mockResolvedValue(null);
+
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/member-login/verify')
+        .send({ mobile: '9000000000', code: '123456' });
+
+      expect(response.status).toBe(401);
+      expect(response.body.error).toBe('Invalid or expired sign-in code.');
+    } finally {
+      verifyOtp.mockRestore();
+    }
+  });
+
+  it('authenticates an agent with their registered mobile number and password', async () => {
+    const employee = {
+      id: '00000000-0000-4000-8000-000000000008',
+      email: 'agent@example.com',
+      name: 'Field Agent',
+      password_hash: createHash('sha256').update('password123').digest('hex'),
+      role: 'employee' as const,
+      employee_status: 'active',
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+    const findByMobile = vi
+      .spyOn(AuthUserRepository, 'findEmployeeByMobile')
+      .mockResolvedValue(employee);
+    const findPermissions = vi
+      .spyOn(AuthUserRepository, 'findEmployeePermissions')
+      .mockResolvedValue(['personal_loans.read']);
+
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/agent/login')
+        .send({ mobile: '9000000000', password: 'password123' });
+
+      expect(findByMobile).toHaveBeenCalledWith('9000000000');
+      expect(response.status).toBe(200);
+      expect(response.body.user).toMatchObject({
+        id: employee.id,
+        role: 'employee',
+        permissions: ['personal_loans.read'],
+      });
+      expect(response.headers['set-cookie']).toBeDefined();
+    } finally {
+      findByMobile.mockRestore();
+      findPermissions.mockRestore();
+    }
+  });
+
+  it('looks up agent accounts by normalized employee mobile number', async () => {
+    const employee = {
+      id: '00000000-0000-4000-8000-000000000008',
+      role: 'employee',
+      employee_status: 'active',
+    };
+    const query = vi.spyOn(pool, 'query').mockResolvedValue({
+      rows: [employee],
+      rowCount: 1,
+    } as never);
+
+    try {
+      const result = await AuthUserRepository.findEmployeeByMobile('+91 90000 00000');
+
+      expect(result).toMatchObject(employee);
+      expect(query.mock.calls[0]?.[0]).toContain("JOIN employee_profiles p");
+      expect(query.mock.calls[0]?.[1]).toEqual(['9000000000']);
+    } finally {
+      query.mockRestore();
     }
   });
 

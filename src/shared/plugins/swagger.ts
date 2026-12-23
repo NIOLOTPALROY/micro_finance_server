@@ -31,7 +31,7 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
         {
           name: "Mobile app authentication",
           description:
-            "Authentication and session endpoints for mobile clients. Login with an employee account, then retain and send the HttpOnly sessionId cookie on subsequent requests; the session expires after 24 hours.",
+            "Authentication and session endpoints for mobile clients. Login with an employee account, then retain and send the HttpOnly sessionId cookie on subsequent requests; the session expires after 24 hours of inactivity.",
         },
         {
           name: "Mobile loan agent",

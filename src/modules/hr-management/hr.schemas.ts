@@ -48,7 +48,7 @@ export const createHrTemplateUploadBodySchema = {
     type: { type: "string", enum: ["offer", "joining"] },
     file_name: { type: "string", minLength: 5, maxLength: 255, pattern: "\\.[pP][dD][fF]$" },
     content_type: { type: "string", const: "application/pdf" },
-    content_length: { type: "integer", minimum: 1, maximum: 10485760 },
+    content_length: { type: "integer", minimum: 1, maximum: 20971520 },
   },
 } as const;
 

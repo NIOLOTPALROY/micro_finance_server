@@ -1,5 +1,5 @@
 import type { FastifyInstance } from "fastify";
-import { requireRole } from "../auth/auth.middleware";
+import { requirePermission } from "../auth/auth.middleware";
 import { CompanyManagementError, CompanyRepository } from "./company.repository";
 import type {
   CapitalContributionInput,
@@ -100,7 +100,7 @@ function sendError(error: unknown, reply: {
 
 export async function companyManagementRoutes(app: FastifyInstance): Promise<void> {
   app.get("/company/dashboard", {
-    preHandler: requireRole("admin"),
+    preHandler: requirePermission("company.dashboard.read"),
     schema: {
       summary: "Get company management dashboard",
       description: "Returns persisted active directors, verified capital contributions, recorded personal-loan counts and approved member counts. Monthly growth is based on actual personal-loan disbursements.",
@@ -110,7 +110,7 @@ export async function companyManagementRoutes(app: FastifyInstance): Promise<voi
   }, async () => CompanyRepository.dashboard());
 
   app.get("/company/directors", {
-    preHandler: requireRole("admin"),
+    preHandler: requirePermission("company.directors.read"),
     schema: {
       summary: "List active company directors",
       tags: ["Company management"],
@@ -119,7 +119,7 @@ export async function companyManagementRoutes(app: FastifyInstance): Promise<voi
   }, async () => CompanyRepository.listDirectors());
 
   app.post<{ Body: CompanyDirectorInput }>("/company/directors", {
-    preHandler: requireRole("admin"),
+    preHandler: requirePermission("company.directors.create"),
     schema: {
       summary: "Add a company director",
       tags: ["Company management"],
@@ -137,7 +137,7 @@ export async function companyManagementRoutes(app: FastifyInstance): Promise<voi
   });
 
   app.patch<{ Params: { id: string }; Body: CompanyDirectorUpdate }>("/company/directors/:id", {
-    preHandler: requireRole("admin"),
+    preHandler: requirePermission("company.directors.update"),
     schema: {
       summary: "Update or deactivate a company director",
       tags: ["Company management"],
@@ -157,7 +157,7 @@ export async function companyManagementRoutes(app: FastifyInstance): Promise<voi
   });
 
   app.get<{ Querystring: { status?: string; search?: string } }>("/company/contributions", {
-    preHandler: requireRole("admin"),
+    preHandler: requirePermission("company.contributions.read"),
     schema: {
       summary: "List capital contributions",
       tags: ["Company management"],
@@ -174,7 +174,7 @@ export async function companyManagementRoutes(app: FastifyInstance): Promise<voi
   }, async (req) => CompanyRepository.listContributions(req.query));
 
   app.post<{ Body: CapitalContributionInput }>("/company/contributions", {
-    preHandler: requireRole("admin"),
+    preHandler: requirePermission("company.contributions.create"),
     schema: {
       summary: "Record a pending capital contribution",
       description: "Creates a contribution record requiring a bank transaction reference. Contributions remain pending until an administrator verifies or rejects them; amounts never determine shareholding.",
@@ -195,7 +195,7 @@ export async function companyManagementRoutes(app: FastifyInstance): Promise<voi
   app.patch<{ Params: { id: string }; Body: ContributionVerificationInput }>(
     "/company/contributions/:id/verification",
     {
-      preHandler: requireRole("admin"),
+      preHandler: requirePermission("company.contributions.verify"),
       schema: {
         summary: "Verify or reject a capital contribution",
         tags: ["Company management"],

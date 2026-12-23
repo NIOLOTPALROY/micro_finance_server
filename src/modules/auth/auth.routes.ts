@@ -8,6 +8,11 @@ import {
     MemberActivationError,
     requestMemberActivationOtp,
 } from "./member-activation.service";
+import {
+    MemberLoginOtpError,
+    requestMemberLoginOtp,
+    verifyMemberLoginOtp,
+} from "./member-login-otp.service";
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
     const typedApp = app.withTypeProvider<ZodTypeProvider>();
@@ -99,6 +104,219 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                 }
                 throw error;
             }
+        },
+    );
+
+    typedApp.post<{ Body: { mobile: string } }>(
+        "/auth/member-login/request",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Request a member sign-in code",
+                description:
+                    "Sends a short-lived sign-in code to the registered WhatsApp number when the member is eligible and has WhatsApp consent. The response does not reveal whether the member exists.",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile"],
+                    properties: { mobile: { type: "string", minLength: 8, maxLength: 20 } },
+                },
+                response: {
+                    200: {
+                        type: "object",
+                        required: ["message"],
+                        properties: { message: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                await requestMemberLoginOtp(request.body.mobile);
+                return reply.send({
+                    message:
+                        "If the member is eligible, a sign-in code has been sent to the registered WhatsApp number. It expires in 10 minutes.",
+                });
+            } catch (error) {
+                if (error instanceof MemberLoginOtpError) {
+                    return reply.status(error.statusCode).send({ error: error.message });
+                }
+                throw error;
+            }
+        },
+    );
+
+    typedApp.post<{ Body: { mobile: string; code: string } }>(
+        "/auth/member-login/verify",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Sign in a member with WhatsApp OTP",
+                description:
+                    "Consumes a valid, short-lived WhatsApp sign-in code and starts a cookie session. Members do not use a password in the mobile app.",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile", "code"],
+                    properties: {
+                        mobile: { type: "string", minLength: 8, maxLength: 20 },
+                        code: { type: "string", pattern: "^[0-9]{6}$" },
+                    },
+                },
+                response: {
+                    200: {
+                        type: "object",
+                        required: ["message", "user"],
+                        properties: {
+                            message: { type: "string" },
+                            user: {
+                                type: "object",
+                                required: ["id", "email", "name", "role", "permissions"],
+                                properties: {
+                                    id: { type: "string" },
+                                    email: { type: "string" },
+                                    name: { type: "string" },
+                                    role: { type: "string", enum: ["member"] },
+                                    permissions: { type: "array", items: { type: "string" } },
+                                },
+                            },
+                        },
+                        headers: {
+                            "Set-Cookie": {
+                                description: "HttpOnly sessionId cookie for subsequent member requests.",
+                                schema: { type: "string" },
+                            },
+                        },
+                    },
+                    401: {
+                        type: "object",
+                        required: ["error"],
+                        properties: { error: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const memberId = await verifyMemberLoginOtp(
+                    request.body.mobile,
+                    request.body.code,
+                );
+                if (!memberId) {
+                    return reply.status(401).send({ error: "Invalid or expired sign-in code." });
+                }
+
+                const user = await AuthUserRepository.findById(memberId);
+                if (
+                    !user ||
+                    user.role !== "member" ||
+                    user.member_status === "inactive"
+                ) {
+                    return reply.status(401).send({ error: "Invalid or expired sign-in code." });
+                }
+
+                request.session.userId = user.id;
+                request.session.email = user.email ?? "";
+                request.session.name = user.name;
+                request.session.role = user.role;
+
+                return reply.send({
+                    message: "Signed in successfully.",
+                    user: {
+                        id: user.id,
+                        email: user.email ?? "",
+                        name: user.name,
+                        role: user.role,
+                        permissions: [],
+                    },
+                });
+            } catch (error) {
+                if (error instanceof MemberLoginOtpError) {
+                    return reply.status(error.statusCode).send({ error: error.message });
+                }
+                throw error;
+            }
+        },
+    );
+
+    typedApp.post<{ Body: { mobile: string; password: string } }>(
+        "/auth/agent/login",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Sign in an agent with mobile number and password",
+                description:
+                    "Authenticates an active employee by the mobile number registered on their employee profile and starts a cookie session.",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile", "password"],
+                    properties: {
+                        mobile: { type: "string", minLength: 8, maxLength: 20 },
+                        password: { type: "string", minLength: 1, maxLength: 128 },
+                    },
+                },
+                response: {
+                    200: {
+                        type: "object",
+                        required: ["message", "user"],
+                        properties: {
+                            message: { type: "string" },
+                            user: {
+                                type: "object",
+                                required: ["id", "email", "name", "role", "permissions"],
+                                properties: {
+                                    id: { type: "string" },
+                                    email: { type: "string" },
+                                    name: { type: "string" },
+                                    role: { type: "string", enum: ["employee"] },
+                                    permissions: { type: "array", items: { type: "string" } },
+                                },
+                            },
+                        },
+                        headers: {
+                            "Set-Cookie": {
+                                description: "HttpOnly sessionId cookie for subsequent agent requests.",
+                                schema: { type: "string" },
+                            },
+                        },
+                    },
+                    401: {
+                        type: "object",
+                        required: ["error"],
+                        properties: { error: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            const user = await AuthUserRepository.findEmployeeByMobile(request.body.mobile);
+            if (
+                !user ||
+                user.role !== "employee" ||
+                user.employee_status !== "active" ||
+                !user.password_hash ||
+                !(await verifyPassword(request.body.password, user.password_hash))
+            ) {
+                return reply.status(401).send({ error: "Invalid mobile number or password." });
+            }
+
+            const permissions = await AuthUserRepository.findEmployeePermissions(user.id);
+            request.session.userId = user.id;
+            request.session.email = user.email ?? "";
+            request.session.name = user.name;
+            request.session.role = user.role;
+
+            return reply.send({
+                message: "Signed in successfully.",
+                user: {
+                    id: user.id,
+                    email: user.email ?? "",
+                    name: user.name,
+                    role: user.role,
+                    permissions,
+                },
+            });
         },
     );
 
