@@ -14,7 +14,7 @@ import type {
   PersonalLoanApplicationStatus,
   PersonalLoanTransitionBody,
 } from "./personal-loan-application.types";
-import { enqueueLoanApplicationAccepted } from "../whatsapp/whatsapp-notifications";
+import { enqueueLoanApplicationAccepted } from "../email/email-notifications";
 
 interface EncryptedApplication {
   nonce: Buffer;

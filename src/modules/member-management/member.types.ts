@@ -168,7 +168,6 @@ export interface MemberVerificationConsentInformation {
   credit_bureau_consent_date?: string | null;
   privacy_notice_accepted?: boolean;
   communication_sms_consent?: boolean;
-  communication_whatsapp_consent?: boolean;
   communication_call_consent?: boolean;
   communication_consent_date?: string | null;
   member_declaration_signed?: boolean;
@@ -189,12 +188,18 @@ export type CreateMemberInput = MemberPersonalInformation &
   MemberBankInformation &
   MemberAssignmentInformation &
   MemberVerificationConsentInformation &
-  MemberInternalApprovalInformation;
+  MemberInternalApprovalInformation & {
+    email: string;
+    initial_password: string;
+  };
 
-export type UpdateMemberInput = Partial<CreateMemberInput>;
+export type UpdateMemberInput = Partial<Omit<CreateMemberInput, "initial_password">> & {
+  new_password?: string;
+};
 
 export interface Member extends Omit<
   CreateMemberInput,
+  | "initial_password"
   | "identity_proof_number"
   | "nrlm_id"
   | "address_proof_reference"

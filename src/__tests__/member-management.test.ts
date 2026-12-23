@@ -410,6 +410,8 @@ describe("Member management personal information", () => {
                 date_of_birth: "2999-01-01",
                 gender: "female",
                 mobile_number: "+919876543210",
+                email: "asha@example.com",
+                initial_password: "pass",
             });
 
         expect(response.status).toBe(400);
@@ -435,6 +437,8 @@ describe("Member management personal information", () => {
                 date_of_birth: "1990-01-01",
                 gender: "female",
                 mobile_number: "+919876543210",
+                email: "asha@example.com",
+                initial_password: "pass1234",
                 nominee_date_of_birth: "2999-01-01",
             });
 
@@ -464,6 +468,7 @@ describe("Member management personal information", () => {
                 mobile_number: "+919876543210",
                 alternate_mobile_number: "+919876543211",
                 email: "asha@example.com",
+                initial_password: "mem1234",
                 photograph_reference: "members/asha.jpg",
                 registration_date: "2026-01-01",
                 registration_status: "submitted",
@@ -528,7 +533,6 @@ describe("Member management personal information", () => {
                 credit_bureau_consent_date: "2026-01-01T10:00:00Z",
                 privacy_notice_accepted: true,
                 communication_sms_consent: true,
-                communication_whatsapp_consent: false,
                 communication_call_consent: true,
                 communication_consent_date: "2026-01-01T10:00:00Z",
                 member_declaration_signed: true,
@@ -544,7 +548,7 @@ describe("Member management personal information", () => {
         );
     });
 
-    it("validates optional email addresses when supplied", async () => {
+    it("validates registration email addresses", async () => {
         const sessionResponse = await request(app.server)
             .post("/__tests__/admin-session")
             .send();
@@ -561,8 +565,41 @@ describe("Member management personal information", () => {
                 gender: "female",
                 mobile_number: "+919876543210",
                 email: "not-an-email",
+                initial_password: "mem1234",
             });
 
         expect(response.status).toBe(400);
     });
+
+    it.each(["abc", "123456789"])(
+        "rejects member passwords outside the 4-8 character range",
+        async (initial_password) => {
+            const sessionResponse = await request(app.server)
+                .post("/__tests__/admin-session")
+                .send();
+            const cookie = sessionResponse.headers["set-cookie"];
+            const createMember = vi.spyOn(MemberRepository, "create");
+
+            try {
+                const response = await request(app.server)
+                    .post("/api/members")
+                    .set("Cookie", Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""))
+                    .send({
+                        first_name: "Asha",
+                        last_name: "Rao",
+                        father_or_husband_name: "Mohan Rao",
+                        date_of_birth: "1990-01-01",
+                        gender: "female",
+                        mobile_number: "+919876543210",
+                        email: "asha@example.com",
+                        initial_password,
+                    });
+
+                expect(response.status).toBe(400);
+                expect(createMember).not.toHaveBeenCalled();
+            } finally {
+                createMember.mockRestore();
+            }
+        },
+    );
 });

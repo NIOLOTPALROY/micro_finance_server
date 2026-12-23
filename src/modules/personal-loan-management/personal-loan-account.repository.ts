@@ -13,7 +13,7 @@ import type {
   PersonalLoanApplicationActivity,
   PersonalLoanDisbursementBody,
 } from "./personal-loan-application.types";
-import { enqueueLoanDisbursed } from "../whatsapp/whatsapp-notifications";
+import { enqueueLoanDisbursed } from "../email/email-notifications";
 
 interface AccountRow extends QueryResultRow {
   id: string;
@@ -303,8 +303,18 @@ export function allocateInstallmentPayment(
     paid_amount: string | number;
   }>,
   paymentCents: number,
+  startingInstallmentNumber?: number,
 ): Array<{ installmentNumber: number; paidAmountCents: number; status: "Pending" | "Partial" | "Paid" }> {
-  const totalDueCents = installments.reduce(
+  const startingIndex = startingInstallmentNumber === undefined
+    ? 0
+    : installments.findIndex(
+      installment => installment.installment_number === startingInstallmentNumber,
+    );
+  if (startingIndex < 0) {
+    throw new PersonalLoanAccountError("Selected installment is not available for repayment", 409);
+  }
+  const allocationOrder = installments.slice(startingIndex);
+  const totalDueCents = allocationOrder.reduce(
     (sum, installment) => sum + Math.round((Number(installment.amount) - Number(installment.paid_amount)) * 100),
     0,
   );
@@ -317,7 +327,7 @@ export function allocateInstallmentPayment(
     paidAmountCents: number;
     status: "Pending" | "Partial" | "Paid";
   }> = [];
-  for (const installment of installments) {
+  for (const installment of allocationOrder) {
     if (remainingCents === 0) break;
     const installmentAmountCents = Math.round(Number(installment.amount) * 100);
     const paidCents = Math.round(Number(installment.paid_amount) * 100);

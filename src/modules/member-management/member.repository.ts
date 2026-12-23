@@ -1,5 +1,6 @@
 import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../../shared/database/pool";
+import { hashPassword } from "../auth/password";
 import {
   decryptMemberSensitiveData,
   encryptMemberSensitiveData,
@@ -58,9 +59,9 @@ interface SectionMetadata {
   now: string[];
 }
 
-const memberColumns: ReadonlyArray<
-  readonly [keyof CreateMemberInput, string]
-> = [
+type MemberColumnKey = Exclude<keyof CreateMemberInput, "initial_password">;
+
+const memberColumns: ReadonlyArray<readonly [MemberColumnKey, string]> = [
   ["registration_date", "registration_date"],
   ["registration_status", "registration_status"],
   ["branch_id", "branch_id"],
@@ -175,7 +176,6 @@ const sections: Record<MemberSection, MemberSectionDefinition> = {
       ["credit_bureau_consent_date", "credit_bureau_consent_date"],
       ["privacy_notice_accepted", "privacy_notice_accepted"],
       ["communication_sms_consent", "communication_sms_consent"],
-      ["communication_whatsapp_consent", "communication_whatsapp_consent"],
       ["communication_call_consent", "communication_call_consent"],
       ["communication_consent_date", "communication_consent_date"],
       ["member_declaration_signed", "member_declaration_signed"],
@@ -201,7 +201,6 @@ const assignmentFields = new Set<keyof CreateMemberInput>([
 const communicationConsentFields = [
   "privacy_notice_accepted",
   "communication_sms_consent",
-  "communication_whatsapp_consent",
   "communication_call_consent",
   "communication_consent_date",
 ] as const;
@@ -789,9 +788,11 @@ export class MemberRepository {
       const columns = memberColumns.filter(
         ([key]) => key !== "branch_id" && isProvided(memberInput, key),
       );
+      const passwordHash = await hashPassword(input.initial_password);
       const names = [
         "name",
         "role",
+        "password_hash",
         ...columns.map(([, column]) => column),
         "branch_id",
         "created_by",
@@ -800,6 +801,7 @@ export class MemberRepository {
       const values = [
         `${input.first_name.trim()} ${input.last_name.trim()}`,
         "member",
+        passwordHash,
         ...columns.map(([key]) => normalizeValue(key, memberInput[key])),
         branchId,
         actorId,
@@ -975,6 +977,11 @@ export class MemberRepository {
       );
       const values: unknown[] = [actorId];
       const assignments = ["updated_by = $1", "updated_at = NOW()"];
+
+      if (input.new_password) {
+        values.push(await hashPassword(input.new_password));
+        assignments.push(`password_hash = $${values.length}`);
+      }
 
       for (const [key, column] of columns) {
         values.push(normalizeValue(key, updateInput[key]));

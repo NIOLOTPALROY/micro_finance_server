@@ -114,6 +114,7 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
         Body: {
             accountNumber: string;
             amount: number;
+            installmentNumber?: number;
             utr: string;
             payerUpiId?: string;
             payerName?: string;
@@ -125,6 +126,8 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             preHandler: [authenticate, requireRole("member")],
             schema: {
                 summary: "Submit a manual UPI payment claim",
+                description:
+                    "Records a member-selected installment and amount. Partial payments are allowed; any amount beyond that installment is allocated to subsequent installments when verified.",
                 tags: ["Member portal"],
             },
         },

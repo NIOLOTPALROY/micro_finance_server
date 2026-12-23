@@ -208,7 +208,6 @@ export const memberProperties = {
   credit_bureau_consent_date: optionalDateTime,
   privacy_notice_accepted: { type: "boolean" },
   communication_sms_consent: { type: "boolean" },
-  communication_whatsapp_consent: { type: "boolean" },
   communication_call_consent: { type: "boolean" },
   communication_consent_date: optionalDateTime,
   member_declaration_signed: { type: "boolean" },
@@ -233,8 +232,14 @@ export const createMemberBodySchema = {
     "date_of_birth",
     "gender",
     "mobile_number",
+    "email",
+    "initial_password",
   ],
-  properties: memberProperties,
+  properties: {
+    ...memberProperties,
+    email: { type: "string", format: "email", maxLength: 255 },
+    initial_password: { type: "string", minLength: 4, maxLength: 8 },
+  },
 } as const;
 
 export const updateMemberBodySchema = {
@@ -243,7 +248,10 @@ export const updateMemberBodySchema = {
     "Flat partial update payload. Fields belong to separate member sections and may be updated together or independently.",
   additionalProperties: false,
   minProperties: 1,
-  properties: memberProperties,
+  properties: {
+    ...memberProperties,
+    new_password: { type: "string", minLength: 4, maxLength: 8 },
+  },
 } as const;
 
 export const memberIdParamsSchema = {
