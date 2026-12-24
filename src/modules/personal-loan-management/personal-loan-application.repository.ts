@@ -134,10 +134,6 @@ interface MemberApplicationSnapshot {
   branch_name: string;
   kyc_status: string | null;
   present_address: string | null;
-  village_town: string | null;
-  district: string | null;
-  state: string | null;
-  pin_code: string | null;
 }
 
 export class PersonalLoanEncryptionConfigurationError extends Error {
@@ -252,13 +248,7 @@ function snapshotMember(
   if (!member || member.member_number !== application.memberId) {
     throw new PersonalLoanMemberNotFoundError();
   }
-  const address = [
-    member.present_address,
-    member.village_town,
-    member.district,
-    member.state,
-    member.pin_code,
-  ].filter(Boolean).join(", ");
+  const address = member.present_address ?? "";
 
   return {
     ...application,
@@ -281,8 +271,7 @@ async function findMemberSnapshot(
   const result = await pool.query<MemberApplicationSnapshot>(
     `SELECT m.id, m.member_number, p.first_name, p.last_name,
             p.mobile_number, m.registration_date, b.name AS branch_name,
-            k.kyc_status, a.present_address, a.village_town, a.district,
-            a.state, a.pin_code
+            k.kyc_status, a.present_address
      FROM users AS m
      JOIN branches AS b ON b.id = m.branch_id
      JOIN member_personal_information AS p ON p.user_id = m.id

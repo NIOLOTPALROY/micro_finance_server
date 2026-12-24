@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { AuthUserRepository, type User } from "./auth.repository";
+import { createProfilePhotoDownload } from "../member-management/member-file-storage";
 import { verifyPassword } from "./password";
 import type { LoginBody } from "./auth.types";
 
@@ -191,6 +192,51 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                     permissions,
                 },
             });
+        },
+    );
+
+    app.get(
+        "/auth/profile",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Get the signed-in agent or member's own profile",
+                security: [{ sessionCookie: [] }],
+            },
+        },
+        async (request, reply) => {
+            const { userId, role } = request.session;
+            if (!userId) return reply.status(401).send({ error: "Not authenticated" });
+            if (role !== "employee" && role !== "member") {
+                return reply.status(403).send({ error: "Member or employee account required." });
+            }
+            const profile = await AuthUserRepository.findOwnProfile(userId, role);
+            if (!profile) return reply.status(401).send({ error: "Not authenticated" });
+            return reply.header("Cache-Control", "private, no-store").send({ profile });
+        },
+    );
+
+    app.get(
+        "/auth/profile/photo",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Get a temporary link to the signed-in user's profile photo",
+                security: [{ sessionCookie: [] }],
+            },
+        },
+        async (request, reply) => {
+            const { userId, role } = request.session;
+            if (!userId) return reply.status(401).send({ error: "Not authenticated" });
+            if (role !== "employee" && role !== "member") {
+                return reply.status(403).send({ error: "Member or employee account required." });
+            }
+            const photo = await AuthUserRepository.findOwnPhoto(userId, role);
+            if (!photo) return reply.status(401).send({ error: "Not authenticated" });
+            const download = photo.reference
+                ? await createProfilePhotoDownload(role, photo.reference)
+                : null;
+            return reply.header("Cache-Control", "private, no-store").send(download ?? { url: null });
         },
     );
 

@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { S3Client } from "@aws-sdk/client-s3";
 import {
   closeMemberFileStorage,
+  createProfilePhotoDownload,
   createMemberFileUpload,
   MemberFileStorageError,
 } from "../modules/member-management/member-file-storage";
@@ -39,6 +41,7 @@ describe("member file storage", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     closeMemberFileStorage();
     for (const [name, value] of originalEnvironment) {
       if (value === undefined) {
@@ -47,6 +50,30 @@ describe("member file storage", () => {
         process.env[name] = value;
       }
     }
+  });
+
+  it("signs only image keys for member avatars", async () => {
+    const head = vi.spyOn(S3Client.prototype, "send").mockImplementation(async () => ({
+      ContentType: "image/jpeg", ContentLength: 1234, ServerSideEncryption: "AES256",
+    }));
+    const file = "00000000-0000-4000-8000-000000000001.jpg";
+    expect(await createProfilePhotoDownload("member", `members/documents/${file}`)).toBeNull();
+    expect(head).not.toHaveBeenCalled();
+    const photo = await createProfilePhotoDownload("member", `members/images/${file}`);
+    expect(photo?.url).toContain(`members/images/${file}`);
+  });
+
+  it("uses the private agent photo path and handles missing or non-image files", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    vi.spyOn(S3Client.prototype, "send")
+      .mockRejectedValueOnce({ name: "NotFound" })
+      .mockImplementationOnce(async () => ({ ContentType: "application/pdf", ContentLength: 100 }))
+      .mockImplementationOnce(async () => ({ ContentType: "image/png", ContentLength: 200 }));
+    expect(await createProfilePhotoDownload("employee", id)).toBeNull();
+    expect(await createProfilePhotoDownload("employee", id)).toBeNull();
+    const photo = await createProfilePhotoDownload("employee", id);
+    expect(photo?.url).toContain(`employees/photos/${id}`);
+    expect(photo?.expires_in).toBe(300);
   });
 
   it("accepts a private image upload at the 20 MiB maximum", async () => {

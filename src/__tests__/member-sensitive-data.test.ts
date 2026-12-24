@@ -19,14 +19,14 @@ afterEach(() => {
 describe("member sensitive data encryption", () => {
   it("encrypts sensitive values and decrypts them only for masking", () => {
     process.env.MEMBER_DATA_ENCRYPTION_KEY = "11".repeat(32);
-    const data = { bank_account_number: "123456789012" };
+    const data = { identity_proof_number: "123456789012" };
 
     const encrypted = encryptMemberSensitiveData(data);
     expect(encrypted.ciphertext.toString("utf8")).not.toContain(
-      data.bank_account_number,
+      data.identity_proof_number,
     );
     expect(decryptMemberSensitiveData(encrypted)).toEqual(data);
-    expect(maskSensitiveValue(data.bank_account_number)).toBe("********9012");
+    expect(maskSensitiveValue(data.identity_proof_number)).toBe("********9012");
   });
 
   it("encrypts credit bureau scores at rest", () => {

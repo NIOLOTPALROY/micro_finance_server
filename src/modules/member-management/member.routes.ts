@@ -55,10 +55,7 @@ function isFutureDate(date: string): boolean {
 function hasFutureBirthDate(
     input: CreateMemberInput | UpdateMemberInput,
 ): boolean {
-    return Boolean(
-        (input.date_of_birth && isFutureDate(input.date_of_birth)) ||
-        (input.nominee_date_of_birth && isFutureDate(input.nominee_date_of_birth)),
-    );
+    return Boolean(input.date_of_birth && isFutureDate(input.date_of_birth));
 }
 
 export async function memberRoutes(app: FastifyInstance): Promise<void> {
@@ -210,9 +207,6 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             const key = req.query.key;
             const isReferenced =
                 member.photograph_reference === key ||
-                member.bank_document_reference === key ||
-                member.signature_reference === key ||
-                member.address_proof_file_reference === key ||
                 member.id_proof_reference === key ||
                 member.kyc_document_references?.includes(key);
             if (!isReferenced) {

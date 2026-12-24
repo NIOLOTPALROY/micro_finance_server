@@ -304,13 +304,12 @@ export class TermDepositRepository {
     }>(
       `SELECT u.id, u.name, personal.mobile_number AS mobile,
               COALESCE(branch.name, '') AS branch_name,
-              assignment.group_name,
+              NULL::text AS group_name,
               kyc.kyc_status
        FROM users u
        LEFT JOIN member_personal_information personal ON personal.user_id = u.id
        LEFT JOIN branches branch ON branch.id = u.branch_id
        LEFT JOIN member_kyc kyc ON kyc.user_id = u.id
-       LEFT JOIN member_assignments assignment ON assignment.user_id = u.id
        WHERE u.role = 'member'
          AND u.member_number IS NOT NULL
          AND COALESCE(u.member_status, u.registration_status, '') <> 'inactive'

@@ -213,6 +213,86 @@ export async function groupLoanRoutes(app: FastifyInstance): Promise<void> {
         },
     );
 
+    app.patch<{
+        Params: { id: string };
+        Body: {
+            application: {
+                groupId?: string;
+                memberId?: string;
+                requestedAmount: number;
+                purpose: string;
+                applicationDate: string;
+                assignedEmployee: string;
+                group?: { leaderId?: string; members?: Array<{ id: string }> };
+                [key: string]: unknown;
+            };
+            status: "Draft" | "Pending Verification";
+        };
+    }>(
+        "/group-loan-applications/:id",
+        {
+            preHandler: [authenticate, requirePermission("group_loans.create")],
+            schema: {
+                summary: "Update or submit a saved group-loan draft",
+                description:
+                    "Only a Draft owned by the authenticated user can be edited. Save as Draft or submit for Pending Verification; submitted applications cannot be edited through this endpoint.",
+                params: {
+                    type: "object",
+                    required: ["id"],
+                    properties: { id: { type: "string", minLength: 1 } },
+                },
+                body: {
+                    type: "object",
+                    required: ["application", "status"],
+                    properties: {
+                        application: {
+                            type: "object",
+                            required: [
+                                "requestedAmount",
+                                "purpose",
+                                "applicationDate",
+                                "assignedEmployee",
+                            ],
+                            properties: {
+                                groupId: { type: "string" },
+                                memberId: { type: "string" },
+                                requestedAmount: { type: "number" },
+                                purpose: { type: "string" },
+                                applicationDate: { type: "string", format: "date" },
+                                assignedEmployee: { type: "string" },
+                            },
+                            additionalProperties: true,
+                        },
+                        status: { type: "string", enum: ["Draft", "Pending Verification"] },
+                    },
+                    additionalProperties: false,
+                },
+            },
+        },
+        async (request, reply) => {
+            try {
+                const application = await GroupLoanRepository.updateDraft(
+                    request.params.id,
+                    {
+                        groupId: request.body.application.groupId ?? request.body.application.memberId!,
+                        leaderMemberId: request.body.application.group?.leaderId
+                            ?? request.body.application.group?.members?.[0]?.id,
+                        requestedAmount: request.body.application.requestedAmount,
+                        purpose: request.body.application.purpose,
+                        applicationDate: request.body.application.applicationDate,
+                        assignedEmployee: request.body.application.assignedEmployee,
+                        applicationData: request.body.application,
+                        status: request.body.status,
+                    },
+                    request.session.userId!,
+                );
+                return reply.send({ application });
+            } catch (error) {
+                return errorReply(reply, error);
+            }
+        },
+    );
+
     app.post<{
         Params: { id: string };
         Body: { decision: "pass" | "return"; note?: string };

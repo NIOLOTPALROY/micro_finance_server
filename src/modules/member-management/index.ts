@@ -10,26 +10,16 @@ export async function registerMemberManagementModule(
 export { memberRoutes } from "./member.routes";
 export { MemberRepository } from "./member.repository";
 export type {
-    BankAccountType,
     CreateMemberInput,
-    CreditBureauStatus,
     KycApprovalStatus,
     KycStatus,
     MaritalStatus,
     Member,
     MemberAddressInformation,
-    MemberAssignmentInformation,
-    MemberBankInformation,
-    MemberFamilyFinancialInformation,
     MemberGender,
-    MemberInternalApprovalInformation,
     MemberKycInformation,
-    MemberNomineeInformation,
     MemberPersonalInformation,
     MemberRegistrationDetails,
-    MemberVerificationConsentInformation,
     RegistrationStatus,
-    ResidenceType,
     UpdateMemberInput,
-    VerificationStatus,
 } from "./member.types";
