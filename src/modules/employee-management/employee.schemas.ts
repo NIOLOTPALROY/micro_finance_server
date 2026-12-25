@@ -1,5 +1,13 @@
 import { EMPLOYEE_PERMISSIONS } from "./employee.types";
 
+const employeePassword = {
+  type: "string",
+  minLength: 4,
+  maxLength: 6,
+  pattern: "\\S",
+  description: "Employee password (4 to 6 characters).",
+} as const;
+
 const permissions = {
   type: "array",
   uniqueItems: true,
@@ -66,12 +74,7 @@ export const createEmployeeBodySchema = {
     first_name: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" },
     last_name: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" },
     email: { type: "string", format: "email", maxLength: 255 },
-    password: {
-      type: "string",
-      minLength: 4,
-      maxLength: 6,
-      description: "Initial password for the employee account (4 to 6 characters).",
-    },
+    password: employeePassword,
     mobile_number: { type: "string", minLength: 1, maxLength: 20, pattern: "\\S" },
     branch_id: { type: "string", format: "uuid" },
     joining_date: { type: "string", format: "date" },
@@ -101,7 +104,7 @@ export const updateEmployeeBodySchema = {
     first_name: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" },
     last_name: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" },
     email: { type: "string", format: "email", maxLength: 255 },
-    password: { type: "string", minLength: 12, maxLength: 128 },
+    password: employeePassword,
     status: { type: "string", enum: ["active", "inactive"] },
     mobile_number: { type: "string", minLength: 1, maxLength: 20, pattern: "\\S" },
     branch_id: { type: "string", format: "uuid" },
