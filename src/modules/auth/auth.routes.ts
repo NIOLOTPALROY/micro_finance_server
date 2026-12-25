@@ -40,6 +40,56 @@ async function createSession(
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
     app.post<{ Body: { mobile: string; password: string } }>(
+        "/auth/member/login",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Sign in a member with mobile number and password",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile", "password"],
+                    properties: {
+                        mobile: { type: "string", minLength: 8, maxLength: 20 },
+                        password: { type: "string", minLength: 1, maxLength: 128 },
+                    },
+                },
+                response: {
+                    200: loginResponseSchema,
+                    401: {
+                        type: "object",
+                        required: ["error"],
+                        properties: { error: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            const user = await AuthUserRepository.findMemberByMobile(request.body.mobile);
+            if (
+                !user ||
+                user.role !== "member" ||
+                user.member_status === "inactive" ||
+                !user.password_hash ||
+                !(await verifyPassword(request.body.password, user.password_hash))
+            ) {
+                return reply.status(401).send({ error: "Invalid mobile number or password." });
+            }
+            const permissions = await createSession(request, user);
+            return reply.send({
+                message: "Signed in successfully.",
+                user: {
+                    id: user.id,
+                    email: user.email ?? "",
+                    name: user.name,
+                    role: user.role,
+                    permissions,
+                },
+            });
+        },
+    );
+
+    app.post<{ Body: { mobile: string; password: string } }>(
         "/auth/agent/login",
         {
             schema: {
