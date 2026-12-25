@@ -6,12 +6,7 @@ import {
 
 export const SENSITIVE_MEMBER_FIELDS = [
   "identity_proof_number",
-  "nrlm_id",
-  "address_proof_reference",
   "pan",
-  "voter_id",
-  "nominee_identity_proof",
-  "bank_account_number",
   "credit_bureau_score",
 ] as const;
 

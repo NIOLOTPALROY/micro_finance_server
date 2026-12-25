@@ -21,12 +21,7 @@ import type {
 type MemberSection =
   | "personal"
   | "address"
-  | "financial"
   | "kyc"
-  | "nominee"
-  | "bank"
-  | "assignment"
-  | "verification"
   | "approval";
 
 interface MemberSectionDefinition {
@@ -42,12 +37,7 @@ interface MemberDatabaseRow extends QueryResultRow {
   registered_by_employee_number: string | null;
   personal_data: Record<string, unknown> | null;
   address_data: Record<string, unknown> | null;
-  financial_data: Record<string, unknown> | null;
   kyc_data: Record<string, unknown> | null;
-  nominee_data: Record<string, unknown> | null;
-  bank_data: Record<string, unknown> | null;
-  assignment_data: Record<string, unknown> | null;
-  verification_data: Record<string, unknown> | null;
   approval_data: Record<string, unknown> | null;
   nonce: Buffer | null;
   ciphertext: Buffer | null;
@@ -87,123 +77,22 @@ const sections: Record<MemberSection, MemberSectionDefinition> = {
   },
   address: {
     table: "member_addresses",
-    columns: [
-      ["village_town", "village_town"],
-      ["post_office", "post_office"],
-      ["police_station", "police_station"],
-      ["gram_panchayat_municipality", "gram_panchayat_municipality"],
-      ["district", "district"],
-      ["state", "state"],
-      ["pin_code", "pin_code"],
-      ["residence_type", "residence_type"],
-      ["years_at_current_address", "years_at_current_address"],
-      ["present_address", "present_address"],
-      ["permanent_address", "permanent_address"],
-      ["address_verification_status", "address_verification_status"],
-    ],
-  },
-  financial: {
-    table: "member_financials",
-    columns: [
-      ["family_members_count", "family_members_count"],
-      ["earning_members_count", "earning_members_count"],
-      ["dependents_count", "dependents_count"],
-      ["occupation", "occupation"],
-      ["member_monthly_income", "member_monthly_income"],
-      ["spouse_occupation", "spouse_occupation"],
-      ["spouse_monthly_income", "spouse_monthly_income"],
-      ["other_household_income", "other_household_income"],
-      ["monthly_household_expenses", "monthly_household_expenses"],
-      ["household_annual_income", "household_annual_income"],
-      ["existing_loan_details", "existing_loan_details"],
-      ["existing_monthly_loan_repayment", "existing_monthly_loan_repayment"],
-    ],
+    columns: [["present_address", "present_address"]],
   },
   kyc: {
     table: "member_kyc",
     columns: [
       ["identity_proof_type", "identity_proof_type"],
-      ["address_proof_type", "address_proof_type"],
-      ["signature_reference", "signature_reference"],
-      ["address_proof_file_reference", "address_proof_file_reference"],
       ["id_proof_reference", "id_proof_reference"],
       ["kyc_document_references", "kyc_document_references"],
       ["kyc_status", "kyc_status"],
-      ["kyc_verified_at", "kyc_verified_at"],
-      ["kyc_approval_status", "kyc_approval_status"],
-    ],
-  },
-  nominee: {
-    table: "member_nominees",
-    columns: [
-      ["nominee_full_name", "nominee_full_name"],
-      ["nominee_relationship", "nominee_relationship"],
-      ["nominee_date_of_birth", "nominee_date_of_birth"],
-      ["nominee_mobile_number", "nominee_mobile_number"],
-      ["nominee_address", "nominee_address"],
-    ],
-  },
-  bank: {
-    table: "member_bank_accounts",
-    columns: [
-      ["account_holder_name", "account_holder_name"],
-      ["bank_name", "bank_name"],
-      ["bank_branch_name", "bank_branch_name"],
-      ["ifsc_code", "ifsc_code"],
-      ["bank_account_type", "bank_account_type"],
-      ["bank_document_reference", "bank_document_reference"],
-      ["bank_verification_status", "bank_verification_status"],
-    ],
-  },
-  assignment: {
-    table: "member_assignments",
-    columns: [
-      ["center_name", "center_name"],
-      ["group_name", "group_name"],
-      ["field_officer_name", "field_officer_name"],
-      ["joining_date", "joining_date"],
-      ["member_category", "member_category"],
-    ],
-  },
-  verification: {
-    table: "member_verification_consents",
-    columns: [
-      ["field_verification_status", "field_verification_status"],
-      ["residence_verification_status", "residence_verification_status"],
-      ["income_verification_status", "income_verification_status"],
-      ["credit_bureau_check_status", "credit_bureau_check_status"],
-      ["credit_bureau_consent_reference", "credit_bureau_consent_reference"],
-      ["credit_bureau_consent_date", "credit_bureau_consent_date"],
-      ["privacy_notice_accepted", "privacy_notice_accepted"],
-      ["communication_sms_consent", "communication_sms_consent"],
-      ["communication_call_consent", "communication_call_consent"],
-      ["communication_consent_date", "communication_consent_date"],
-      ["member_declaration_signed", "member_declaration_signed"],
     ],
   },
   approval: {
     table: "member_approvals",
-    columns: [
-      ["internal_remarks", "internal_remarks"],
-      ["rejection_or_hold_reason", "rejection_or_hold_reason"],
-    ],
+    columns: [],
   },
 };
-
-const assignmentFields = new Set<keyof CreateMemberInput>([
-  "branch_id",
-  "center_name",
-  "group_name",
-  "field_officer_name",
-  "member_category",
-  "joining_date",
-]);
-const communicationConsentFields = [
-  "privacy_notice_accepted",
-  "communication_sms_consent",
-  "communication_call_consent",
-  "communication_consent_date",
-] as const;
 
 function isProvided(input: object, key: PropertyKey): boolean {
   return Object.hasOwn(input, key);
@@ -254,7 +143,12 @@ function mergeSensitiveData(
   current: SensitiveMemberData,
   updates: SensitiveMemberData,
 ): SensitiveMemberData {
-  const merged = { ...current };
+  const merged: SensitiveMemberData = {};
+  for (const field of SENSITIVE_MEMBER_FIELDS) {
+    if (current[field]) {
+      merged[field] = current[field];
+    }
+  }
   for (const field of SENSITIVE_MEMBER_FIELDS) {
     if (!Object.hasOwn(updates, field)) {
       continue;
@@ -322,12 +216,7 @@ async function toMember(row: MemberDatabaseRow): Promise<Member> {
   const {
     personal_data,
     address_data,
-    financial_data,
     kyc_data,
-    nominee_data,
-    bank_data,
-    assignment_data,
-    verification_data,
     approval_data,
     nonce,
     ciphertext,
@@ -346,32 +235,12 @@ async function toMember(row: MemberDatabaseRow): Promise<Member> {
     ...personalInformation,
     email: typeof contact_email === "string" ? contact_email : null,
     ...address_data,
-    ...financial_data,
     ...kyc_data,
-    ...nominee_data,
-    ...bank_data,
-    ...assignment_data,
-    ...verification_data,
     ...approval_data,
-    address_proof_file_reference:
-      kyc_data?.address_proof_file_reference ??
-      sensitive.address_proof_reference ??
-      null,
     identity_proof_number_masked: maskSensitiveValue(
       sensitive.identity_proof_number,
     ),
-    nrlm_id_masked: maskSensitiveValue(sensitive.nrlm_id),
-    address_proof_reference_masked: maskSensitiveValue(
-      sensitive.address_proof_reference,
-    ),
     pan_masked: maskSensitiveValue(sensitive.pan),
-    voter_id_masked: maskSensitiveValue(sensitive.voter_id),
-    nominee_identity_proof_masked: maskSensitiveValue(
-      sensitive.nominee_identity_proof,
-    ),
-    bank_account_number_masked: maskSensitiveValue(
-      sensitive.bank_account_number,
-    ),
   } as Member;
 }
 
@@ -389,12 +258,7 @@ async function selectMember(
             agent_profile.employee_number AS registered_by_employee_number,
             to_jsonb(p) - 'user_id' AS personal_data,
             to_jsonb(a) - 'user_id' AS address_data,
-            to_jsonb(f) - 'user_id' AS financial_data,
             to_jsonb(k) - 'user_id' AS kyc_data,
-            to_jsonb(n) - 'user_id' AS nominee_data,
-            to_jsonb(ba) - 'user_id' AS bank_data,
-            to_jsonb(ass) - 'user_id' AS assignment_data,
-            to_jsonb(v) - 'user_id' AS verification_data,
             to_jsonb(ap) - 'user_id' AS approval_data,
             s.nonce, s.ciphertext, s.auth_tag
      FROM users AS m
@@ -405,12 +269,7 @@ async function selectMember(
        ON agent_profile.employee_id = agent.id
      LEFT JOIN member_personal_information AS p ON p.user_id = m.id
      LEFT JOIN member_addresses AS a ON a.user_id = m.id
-     LEFT JOIN member_financials AS f ON f.user_id = m.id
      LEFT JOIN member_kyc AS k ON k.user_id = m.id
-     LEFT JOIN member_nominees AS n ON n.user_id = m.id
-     LEFT JOIN member_bank_accounts AS ba ON ba.user_id = m.id
-     LEFT JOIN member_assignments AS ass ON ass.user_id = m.id
-     LEFT JOIN member_verification_consents AS v ON v.user_id = m.id
      LEFT JOIN member_approvals AS ap ON ap.user_id = m.id
      LEFT JOIN member_sensitive_data AS s ON s.user_id = m.id
      WHERE m.id = $1 AND m.role = 'member' AND m.member_number IS NOT NULL`,
@@ -423,10 +282,7 @@ async function selectMember(
 function memberFileKeys(member: Member): string[] {
   return [
     member.photograph_reference,
-    member.signature_reference,
-    member.address_proof_file_reference,
     member.id_proof_reference,
-    member.bank_document_reference,
     ...(member.kyc_document_references ?? []),
   ].filter((key): key is string => Boolean(key)).filter(
     (key, index, keys) => keys.indexOf(key) === index,
@@ -448,21 +304,9 @@ async function findUnreferencedMemberFiles(
        FROM member_personal_information
        WHERE photograph_reference = ANY($1::text[])
        UNION ALL
-       SELECT signature_reference
-       FROM member_kyc
-       WHERE signature_reference = ANY($1::text[])
-       UNION ALL
-       SELECT address_proof_file_reference
-       FROM member_kyc
-       WHERE address_proof_file_reference = ANY($1::text[])
-       UNION ALL
        SELECT id_proof_reference
        FROM member_kyc
        WHERE id_proof_reference = ANY($1::text[])
-       UNION ALL
-       SELECT bank_document_reference
-       FROM member_bank_accounts
-       WHERE bank_document_reference = ANY($1::text[])
        UNION ALL
        SELECT jsonb_array_elements_text(kyc_document_references)
        FROM member_kyc
@@ -511,58 +355,21 @@ function sectionMetadata(
   section: MemberSection,
   input: object,
   actorId: string,
-  onCreate: boolean,
 ): SectionMetadata {
   const metadata: SectionMetadata = { values: {}, now: [] };
   const read = (key: keyof CreateMemberInput) => inputValue(input, key);
 
   if (
-    section === "assignment" &&
-    (onCreate ||
-      [...assignmentFields].some((field) => isProvided(input, field)))
-  ) {
-    metadata.values.assigned_by = actorId;
-  }
-
-  if (
     section === "kyc" &&
-    (read("kyc_status") === "verified" ||
-      (isProvided(input, "kyc_verified_at") && read("kyc_verified_at")))
+    read("kyc_status") === "verified"
   ) {
     metadata.values.kyc_verified_by = actorId;
-    if (
-      read("kyc_status") === "verified" &&
-      !read("kyc_verified_at")
-    ) {
-      metadata.now.push("kyc_verified_at");
-    }
-  }
-
-  if (section === "verification") {
-    const consentTouched = communicationConsentFields.some((field) =>
-      isProvided(input, field)
-    );
-    if (consentTouched) {
-      metadata.values.communication_consent_recorded_by = actorId;
-      const decisionTouched = communicationConsentFields
-        .slice(0, -1)
-        .some((field) => isProvided(input, field));
-      if (
-        decisionTouched &&
-        !isProvided(input, "communication_consent_date")
-      ) {
-        metadata.now.push("communication_consent_date");
-      }
-    }
+    metadata.now.push("kyc_verified_at");
   }
 
   if (section === "approval") {
     const status = read("registration_status") ?? read("member_status");
-    const reviewFieldsTouched =
-      isProvided(input, "internal_remarks") ||
-      isProvided(input, "rejection_or_hold_reason");
     if (
-      reviewFieldsTouched ||
       status === "under_review" ||
       status === "approved" ||
       status === "rejected"
@@ -592,7 +399,7 @@ async function upsertSection(
 ): Promise<void> {
   const definition = sections[section];
   const fields = definition.columns.filter(([key]) => isProvided(input, key));
-  const metadata = sectionMetadata(section, input, actorId, onCreate);
+  const metadata = sectionMetadata(section, input, actorId);
   if (section === "personal" && !onCreate) {
     if (fields.length === 0) {
       return;
@@ -676,7 +483,7 @@ async function insertMemberWithSections(
   for (const section of Object.keys(sections) as MemberSection[]) {
     const definition = sections[section];
     const fields = definition.columns.filter(([key]) => isProvided(input, key));
-    const metadata = sectionMetadata(section, input, actorId, true);
+    const metadata = sectionMetadata(section, input, actorId);
     const columns = ["user_id"];
     const expressions = ["id"];
 

@@ -95,39 +95,66 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
              AND member_status IS DISTINCT FROM 'inactive'
          ),
          disbursed AS (
-           SELECT COALESCE(SUM(amount), 0)::text AS value
-           FROM personal_loan_accounts
+           SELECT (
+               (SELECT COALESCE(SUM(amount), 0) FROM personal_loan_accounts)
+               + (SELECT COALESCE(SUM(principal), 0) FROM group_loan_accounts)
+           )::text AS value
          ),
          pending AS (
-           SELECT COUNT(*)::int AS value
-           FROM personal_loan_applications
-           WHERE status IN (
-             'Pending Verification', 'Pending Approval', 'Approved',
-             'Pending Disbursement'
-           )
+           SELECT (
+               (SELECT COUNT(*) FROM personal_loan_applications
+                WHERE status IN (
+                  'Pending Verification', 'Pending Approval', 'Approved',
+                  'Pending Disbursement'
+                ))
+               + (SELECT COUNT(*) FROM group_loan_applications
+                  WHERE status IN (
+                    'Pending Verification', 'Pending Approval', 'Approved',
+                    'Pending Disbursement'
+                  ))
+           )::int AS value
          ),
          collection AS (
-           SELECT COALESCE(SUM(amount), 0)::text AS value
-           FROM personal_loan_repayments
-             WHERE created_at >= (
+           SELECT (
+               (SELECT COALESCE(SUM(amount), 0) FROM personal_loan_repayments
+                WHERE created_at >= (
                date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
                AT TIME ZONE 'Asia/Kolkata'
-             )
-               AND created_at < (
+                )
+                  AND created_at < (
                  date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
                  + INTERVAL '1 month'
-               ) AT TIME ZONE 'Asia/Kolkata'
+                ) AT TIME ZONE 'Asia/Kolkata')
+               + (SELECT COALESCE(SUM(amount), 0) FROM group_loan_repayments
+                  WHERE created_at >= (
+                    date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
+                    AT TIME ZONE 'Asia/Kolkata'
+                  )
+                    AND created_at < (
+                      date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
+                      + INTERVAL '1 month'
+                    ) AT TIME ZONE 'Asia/Kolkata')
+           )::text AS value
          ),
          previous_collection AS (
-           SELECT COALESCE(SUM(amount), 0)::text AS value
-           FROM personal_loan_repayments
-           WHERE created_at >= (
-             date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
-             - INTERVAL '1 month'
-           ) AT TIME ZONE 'Asia/Kolkata'
-             AND created_at < (
-               date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
-             ) AT TIME ZONE 'Asia/Kolkata'
+           SELECT (
+               (SELECT COALESCE(SUM(amount), 0) FROM personal_loan_repayments
+                WHERE created_at >= (
+                  date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
+                  - INTERVAL '1 month'
+                ) AT TIME ZONE 'Asia/Kolkata'
+                  AND created_at < (
+                    date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
+                  ) AT TIME ZONE 'Asia/Kolkata')
+               + (SELECT COALESCE(SUM(amount), 0) FROM group_loan_repayments
+                  WHERE created_at >= (
+                    date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
+                    - INTERVAL '1 month'
+                  ) AT TIME ZONE 'Asia/Kolkata'
+                    AND created_at < (
+                      date_trunc('month', (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata'))
+                    ) AT TIME ZONE 'Asia/Kolkata')
+           )::text AS value
          ),
          monthly AS (
            SELECT generate_series(
@@ -137,35 +164,51 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
            ) AS month
          ),
          disbursement_series AS (
-           SELECT monthly.month,
-                  COALESCE(SUM(account.amount), 0)::text AS amount
+           SELECT monthly.month, (
+             (SELECT COALESCE(SUM(account.amount), 0)
+              FROM personal_loan_accounts account
+              WHERE account.loan_date >= (monthly.month AT TIME ZONE 'Asia/Kolkata')::date
+                AND account.loan_date < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')::date)
+             + (SELECT COALESCE(SUM(account.principal), 0)
+                FROM group_loan_accounts account
+                WHERE account.loan_date >= (monthly.month AT TIME ZONE 'Asia/Kolkata')::date
+                  AND account.loan_date < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')::date)
+           )::text AS amount
            FROM monthly
-           LEFT JOIN personal_loan_accounts account
-             ON account.loan_date >= (monthly.month AT TIME ZONE 'Asia/Kolkata')::date
-            AND account.loan_date < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')::date
-           GROUP BY monthly.month
          ),
          collection_series AS (
-           SELECT monthly.month,
-                  COALESCE(SUM(repayment.amount), 0)::text AS amount
+           SELECT monthly.month, (
+             (SELECT COALESCE(SUM(repayment.amount), 0)
+              FROM personal_loan_repayments repayment
+              WHERE repayment.created_at >= (monthly.month AT TIME ZONE 'Asia/Kolkata')
+                AND repayment.created_at < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata'))
+             + (SELECT COALESCE(SUM(repayment.amount), 0)
+                FROM group_loan_repayments repayment
+                WHERE repayment.created_at >= (monthly.month AT TIME ZONE 'Asia/Kolkata')
+                  AND repayment.created_at < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata'))
+           )::text AS amount
            FROM monthly
-           LEFT JOIN personal_loan_repayments repayment
-             ON repayment.created_at >= (monthly.month AT TIME ZONE 'Asia/Kolkata')
-            AND repayment.created_at < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')
-           GROUP BY monthly.month
          ),
          pending_series AS (
-           SELECT monthly.month,
-                  COUNT(application.id)::int AS amount
+           SELECT monthly.month, (
+             (SELECT COUNT(*)
+              FROM personal_loan_applications application
+              WHERE application.created_at >= (monthly.month AT TIME ZONE 'Asia/Kolkata')
+                AND application.created_at < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')
+                AND application.status IN (
+                  'Pending Verification', 'Pending Approval', 'Approved',
+                  'Pending Disbursement'
+                ))
+             + (SELECT COUNT(*)
+                FROM group_loan_applications application
+                WHERE application.created_at >= (monthly.month AT TIME ZONE 'Asia/Kolkata')
+                  AND application.created_at < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')
+                  AND application.status IN (
+                    'Pending Verification', 'Pending Approval', 'Approved',
+                    'Pending Disbursement'
+                  ))
+           )::int AS amount
            FROM monthly
-           LEFT JOIN personal_loan_applications application
-             ON application.created_at >= (monthly.month AT TIME ZONE 'Asia/Kolkata')
-            AND application.created_at < ((monthly.month + INTERVAL '1 month') AT TIME ZONE 'Asia/Kolkata')
-            AND application.status IN (
-              'Pending Verification', 'Pending Approval', 'Approved',
-              'Pending Disbursement'
-            )
-           GROUP BY monthly.month
          ),
          branches AS (
            SELECT performance.name, SUM(performance.amount)::text AS amount
@@ -203,6 +246,30 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
            JOIN personal_loan_accounts account ON account.id = repayment.account_id
            JOIN personal_loan_applications application ON application.id = account.application_id
            UNION ALL
+           SELECT account.created_at AS date,
+                  'Group loan disbursed — ₹' || account.principal::text AS title,
+                  group_row.name || ' · ' || account.account_number AS detail,
+                  'Disbursed' AS tag, 'green' AS tone
+           FROM group_loan_accounts account
+           JOIN group_loan_applications application ON application.id = account.application_id
+           JOIN loan_groups group_row ON group_row.id = application.group_id
+           UNION ALL
+           SELECT repayment.created_at AS date,
+                  'Group repayment recorded — ₹' || repayment.amount::text AS title,
+                  group_row.name || ' · ' || account.account_number AS detail,
+                  'Collected' AS tag, 'purple' AS tone
+           FROM group_loan_repayments repayment
+           JOIN group_loan_accounts account ON account.id = repayment.account_id
+           JOIN group_loan_applications application ON application.id = account.application_id
+           JOIN loan_groups group_row ON group_row.id = application.group_id
+           UNION ALL
+           SELECT application.created_at AS date,
+                  'Group loan application submitted — ₹' || application.requested_amount::text AS title,
+                  group_row.name || ' · ' || application.application_number AS detail,
+                  'Application' AS tag, 'blue' AS tone
+           FROM group_loan_applications application
+           JOIN loan_groups group_row ON group_row.id = application.group_id
+           UNION ALL
            SELECT application.created_at AS date,
                   'Loan application submitted — ₹' || application.requested_amount::text AS title,
                   application.applicant_name || ' · ' || application.application_number AS detail,
@@ -212,6 +279,10 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
          personal_account_count AS (
            SELECT COUNT(*)::int AS value
            FROM personal_loan_accounts
+         ),
+         group_account_count AS (
+           SELECT COUNT(*)::int AS value
+           FROM group_loan_accounts
          )
          SELECT
            (SELECT value FROM member_count) AS "totalMembers",
@@ -236,7 +307,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
            (
              SELECT jsonb_build_object(
                'personal', (SELECT value FROM personal_account_count),
-               'group', 0,
+               'group', (SELECT value FROM group_account_count),
                'business', 0
              )
            ) AS "loanDistribution",

@@ -90,7 +90,7 @@ export async function reportsRoutes(app: FastifyInstance): Promise<void> {
         schema: {
           summary: `Run ${endpoint.id.replaceAll("-", " ")} report`,
           description:
-            "Returns filtered, paginated report rows and a summary calculated from persisted backend records. Metrics unavailable in the source schema are explicitly returned as Not recorded.",
+            "Returns filtered, paginated personal- and group-loan report rows from persisted backend records where the schema supports them. The loanType query filter selects Personal or Group rows. Unsupported metrics are explicitly returned as Not recorded; unsupported group-loan fields are never inferred.",
           tags: ["Reports"],
           security: [{ sessionCookie: [] }],
           querystring: reportQuerySchema,

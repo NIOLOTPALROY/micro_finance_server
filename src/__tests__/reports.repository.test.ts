@@ -97,4 +97,55 @@ describe("reports repository", () => {
       ["2026-12-01", 10, 0],
     ]);
   });
+
+  it("includes persisted group-loan accounts in disbursement reports", async () => {
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce(queryResult([{
+      total: "2",
+      summary: { totalDisbursed: "35000", loanCount: 2, personalCount: 1, groupCount: 1 },
+      data: [],
+    }]));
+
+    await ReportsRepository.getReport("loan-disbursement", { loanType: "Group" });
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("FROM group_loan_accounts account");
+    expect(sql).toContain("'Group'::text AS \"loanType\"");
+    expect(sql).toContain("COUNT(*) FILTER (WHERE r.\"loanType\" = 'Group')::int");
+  });
+
+  it("reports persisted group principal and interest outstanding splits", async () => {
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce(queryResult([{
+      total: "1",
+      summary: {
+        principalOutstanding: "Not recorded",
+        interestOutstanding: "Not recorded",
+        totalOutstanding: "4500",
+      },
+      data: [],
+    }]));
+
+    await ReportsRepository.getReport("outstanding-principal-interest", {});
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("FROM group_loan_installments installment");
+    expect(sql).toContain("installment.principal_amount - installment.principal_paid");
+    expect(sql).toContain("installment.interest_amount - installment.interest_paid");
+  });
+
+  it("combines personal and group collections in collection efficiency", async () => {
+    const query = vi.spyOn(pool, "query").mockResolvedValueOnce(queryResult([{
+      total: "1",
+      summary: { amountDue: "10000", amountCollected: "7000", efficiencyPercent: 70 },
+      data: [],
+    }]));
+
+    await ReportsRepository.getReport("collection-efficiency", {
+      from: "2026-12-01",
+      to: "2026-12-31",
+    });
+
+    const sql = String(query.mock.calls[0]?.[0]);
+    expect(sql).toContain("JOIN group_loan_installments installment");
+    expect(sql).toContain("JOIN group_loan_repayments repayment");
+  });
 });

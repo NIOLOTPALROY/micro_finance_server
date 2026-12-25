@@ -132,6 +132,39 @@ describe('Auth Functionality', () => {
     }
   });
 
+  it('authenticates an Android member with the dedicated member mobile login', async () => {
+    const mobile = '9000000000';
+    const member = {
+      id: '00000000-0000-4000-8000-000000000004',
+      email: null,
+      name: 'Android Member',
+      password_hash: createHash('sha256').update('member-password').digest('hex'),
+      role: 'member' as const,
+      member_status: 'approved',
+      created_at: new Date(),
+      updated_at: new Date(),
+    };
+    const findMemberByMobile = vi
+      .spyOn(AuthUserRepository, 'findMemberByMobile')
+      .mockResolvedValue(member);
+
+    try {
+      const response = await request(app.server)
+        .post('/api/auth/member/login')
+        .send({ mobile, password: 'member-password' });
+
+      expect(findMemberByMobile).toHaveBeenCalledWith(mobile);
+      expect(response.status).toBe(200);
+      expect(response.body.user).toMatchObject({
+        role: 'member',
+        name: member.name,
+        permissions: [],
+      });
+    } finally {
+      findMemberByMobile.mockRestore();
+    }
+  });
+
   it('authenticates an agent with their registered mobile number and password', async () => {
     const employee = {
       id: '00000000-0000-4000-8000-000000000008',

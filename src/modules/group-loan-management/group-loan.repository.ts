@@ -54,6 +54,18 @@ export interface GroupLoanApplicationInput {
   applicationData: Record<string, unknown>;
 }
 
+type GroupLoanApplicationSaveInput = {
+  groupId: string;
+  leaderMemberId?: string;
+  requestedAmount: number;
+  purpose: string;
+  applicationDate: string;
+  assignedEmployee: string;
+  applicationData: Record<string, unknown>;
+  status: "Draft" | "Pending Verification";
+  actorId: string;
+};
+
 export class GroupLoanError extends Error {
   constructor(message: string, readonly statusCode: number) {
     super(message);
@@ -302,6 +314,24 @@ export class GroupLoanRepository {
     status: "Draft" | "Pending Verification";
     actorId: string;
   }): Promise<Record<string, unknown>> {
+    return GroupLoanRepository.saveApplication(input);
+  }
+
+  static async updateDraft(
+    applicationNumber: string,
+    input: Omit<GroupLoanApplicationSaveInput, "actorId">,
+    actorId: string,
+  ): Promise<Record<string, unknown>> {
+    return GroupLoanRepository.saveApplication(
+      { ...input, actorId },
+      applicationNumber,
+    );
+  }
+
+  private static async saveApplication(
+    input: GroupLoanApplicationSaveInput,
+    existingApplicationNumber?: string,
+  ): Promise<Record<string, unknown>> {
     const requestedAmountCents = Math.round((input.requestedAmount + Number.EPSILON) * 100);
     if (!Number.isFinite(input.requestedAmount) || requestedAmountCents < 100_000) {
       throw new GroupLoanError("Group loan amount must be at least ₹1,000.", 400);
@@ -350,6 +380,29 @@ export class GroupLoanRepository {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      let previousStatus: string | null = null;
+      if (existingApplicationNumber) {
+        const existing = await client.query<{
+          id: string;
+          created_by: string;
+          status: string;
+        }>(
+          `SELECT id, created_by, status
+           FROM group_loan_applications
+           WHERE application_number = $1
+           FOR UPDATE`,
+          [existingApplicationNumber],
+        );
+        const current = existing.rows[0];
+        if (
+          !current
+          || current.created_by !== input.actorId
+          || current.status !== "Draft"
+        ) {
+          throw new GroupLoanError("Group loan application not found.", 404);
+        }
+        previousStatus = current.status;
+      }
       const group = await client.query<{
         id: string;
         group_number: string;
@@ -396,13 +449,60 @@ export class GroupLoanRepository {
         && groupData.id !== groupRow.group_number) {
         throw new GroupLoanError("The selected group does not match the submitted application.", 400);
       }
-      const sequence = await client.query<{ next: string }>(
-        "SELECT nextval('group_loan_application_number_seq')::text AS next",
-      );
-      const applicationNumber = `GLA-${currentBusinessDate().slice(0, 4)}-${String(sequence.rows[0]?.next ?? "1").padStart(6, "0")}`;
+      const applicationNumber = existingApplicationNumber
+        ?? `GLA-${currentBusinessDate().slice(0, 4)}-${String(
+          (await client.query<{ next: string }>(
+            "SELECT nextval('group_loan_application_number_seq')::text AS next",
+          )).rows[0]?.next ?? "1",
+        ).padStart(6, "0")}`;
       const actor = await actorName(client, input.actorId);
       const now = new Date();
-      const created = await client.query<{
+      const action = existingApplicationNumber
+        ? input.status === "Draft" ? "Draft updated" : "Application submitted"
+        : input.status === "Draft" ? "Draft saved" : "Application submitted";
+      const savedResult = existingApplicationNumber
+        ? await client.query<{
+          id: string;
+          application_number: string;
+          status: string;
+          requested_amount: string | number;
+          purpose: string;
+          application_date: Date | string;
+          assigned_employee: string;
+          application_data: Record<string, unknown>;
+          submitted_at: Date | null;
+        }>(
+          `UPDATE group_loan_applications
+           SET group_id = $1, leader_member_id = $2, status = $3,
+               requested_amount = $4, purpose = $5, application_date = $6,
+               assigned_employee = $7, application_data = $8::jsonb,
+               submitted_at = $9,
+               verification_status = CASE WHEN $3 = 'Pending Verification' THEN 'Pending' ELSE verification_status END,
+               verification_officer = CASE WHEN $3 = 'Pending Verification' THEN 'Unassigned' ELSE verification_officer END,
+               verification_result = CASE WHEN $3 = 'Pending Verification' THEN 'Not reviewed' ELSE verification_result END,
+               current_approval_level = CASE WHEN $3 = 'Pending Verification' THEN 'Pending Verification' ELSE current_approval_level END,
+               assigned_approver = CASE WHEN $3 = 'Pending Verification' THEN 'Unassigned' ELSE assigned_approver END,
+               updated_at = NOW()
+           WHERE application_number = $10
+             AND created_by = $11
+             AND status = 'Draft'
+           RETURNING id, application_number, status, requested_amount, purpose,
+                     application_date, assigned_employee, application_data, submitted_at`,
+          [
+            groupRow.id,
+            leaderMemberId,
+            input.status,
+            (requestedAmountCents / 100).toFixed(2),
+            input.purpose,
+            input.applicationDate,
+            input.assignedEmployee,
+            JSON.stringify(input.applicationData),
+            input.status === "Pending Verification" ? now : null,
+            existingApplicationNumber,
+            input.actorId,
+          ],
+        )
+        : await client.query<{
         id: string;
         application_number: string;
         status: string;
@@ -434,14 +534,30 @@ export class GroupLoanRepository {
           input.actorId,
         ],
       );
-      const saved = created.rows[0];
-      if (!saved) throw new Error("Group loan application insert did not return a record.");
-      const action = input.status === "Draft" ? "Draft saved" : "Application submitted";
+      const saved = savedResult.rows[0];
+      if (!saved) {
+        if (existingApplicationNumber) {
+          throw new GroupLoanError("Group loan application not found.", 404);
+        }
+        throw new Error("Group loan application insert did not return a record.");
+      }
       await client.query(
         `INSERT INTO group_loan_application_activity
            (application_id, action, actor_id, actor_name, previous_status, new_status)
-         VALUES ($1,$2,$3,$4,NULL,$5)`,
-        [saved.id, action, input.actorId, actor, input.status],
+         VALUES ($1,$2,$3,$4,$5,$6)`,
+        [saved.id, action, input.actorId, actor, previousStatus, input.status],
+      );
+      const activity = await client.query<{
+        action: string;
+        actor: string;
+        date: Date | string;
+        note: string | null;
+      }>(
+        `SELECT action, actor_name AS actor, created_at AS date, note
+         FROM group_loan_application_activity
+         WHERE application_id = $1
+         ORDER BY created_at`,
+        [saved.id],
       );
       await client.query("COMMIT");
       return {
@@ -469,11 +585,12 @@ export class GroupLoanRepository {
         applicationDecisionAt: null,
         applicationDecisionNote: null,
         internalNotes: [],
-        activity: [{
-          action,
-          actor,
-          date: now.toISOString(),
-        }],
+        activity: activity.rows.map((item) => ({
+          action: item.action,
+          actor: item.actor,
+          date: item.date instanceof Date ? item.date.toISOString() : item.date,
+          ...(item.note ? { note: item.note } : {}),
+        })),
       };
     } catch (error) {
       await client.query("ROLLBACK");

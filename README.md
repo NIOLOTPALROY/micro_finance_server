@@ -29,6 +29,21 @@ The backend currently provides:
 - **Health checks** that report API and PostgreSQL connectivity.
 - **OpenAPI documentation** through Swagger UI.
 
+## Report API
+
+The backend report endpoints under `/reports` support persisted personal-loan
+and group-loan records. Use `loanType=Personal` or `loanType=Group` to filter
+reports that expose loan type. Branch and employee filters remain available
+where a persisted assignment exists. Every response is filtered and paginated,
+with summary values calculated from the returned data scope.
+
+Where the schema has no persisted source for a metric (for example, a personal
+loan principal/interest split or a group borrower mobile number), the API
+returns the explicit string `Not recorded`. It does not infer or fabricate
+unsupported values. Group-loan principal, repayment, installment, collection,
+branch, assigned-agent, and outstanding values are reported only from their
+persisted group-loan tables.
+
 The registration form is separate from loan applications. Loan accounts,
 repayments, and collections are not implemented yet. The `users` table is the
 identity table for every role, including `member`; member personal information,
@@ -200,6 +215,10 @@ and create a development-only environment file at
 
 The application and migration tool load `DATABASE_URL` from `.env`. In CI and
 deployment, provide it as an environment variable or secret.
+
+### Mobile profile photos
+
+The Android app requests `GET /api/auth/profile/photo` using the signed-in session. Members use their registration photograph. For agents, store a private JPEG, PNG or WebP object at `employees/photos/<users.id>` in the configured S3 bucket. Use the employee's UUID without a file extension and set the matching image content type. The server needs read access to that prefix. No database migration is required. The app shows the first letter of the user's name when a photo is unavailable.
 
 ## AWS S3 setup
 
@@ -445,6 +464,13 @@ for a member UPI claim so verified payments allocate from that installment
 forward.
 40. `040_email_notifications_and_member_passwords.sql` — adds the member email
 outbox and removes legacy WhatsApp notification and member OTP storage.
+41. `041_simplify_member_registration.sql` — removes member registration fields
+and tables no longer used by the current form.
+Migration 041 permanently drops the removed relational member data. Its down
+migration recreates empty tables and columns; it cannot restore deleted values.
+Legacy keys in encrypted `member_sensitive_data` blobs are not rewritten by the
+SQL migration, but are removed when a member's sensitive data is next saved.
+Review and back up the database before applying migrations.
 
 Run migrations with:
 

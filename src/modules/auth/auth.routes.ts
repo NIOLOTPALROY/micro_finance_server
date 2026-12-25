@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { AuthUserRepository, type User } from "./auth.repository";
+import { createProfilePhotoDownload } from "../member-management/member-file-storage";
 import { verifyPassword } from "./password";
 import type { LoginBody } from "./auth.types";
 
@@ -38,6 +39,56 @@ async function createSession(
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
+    app.post<{ Body: { mobile: string; password: string } }>(
+        "/auth/member/login",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Sign in a member with mobile number and password",
+                body: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mobile", "password"],
+                    properties: {
+                        mobile: { type: "string", minLength: 8, maxLength: 20 },
+                        password: { type: "string", minLength: 1, maxLength: 128 },
+                    },
+                },
+                response: {
+                    200: loginResponseSchema,
+                    401: {
+                        type: "object",
+                        required: ["error"],
+                        properties: { error: { type: "string" } },
+                    },
+                },
+            },
+        },
+        async (request, reply) => {
+            const user = await AuthUserRepository.findMemberByMobile(request.body.mobile);
+            if (
+                !user ||
+                user.role !== "member" ||
+                user.member_status === "inactive" ||
+                !user.password_hash ||
+                !(await verifyPassword(request.body.password, user.password_hash))
+            ) {
+                return reply.status(401).send({ error: "Invalid mobile number or password." });
+            }
+            const permissions = await createSession(request, user);
+            return reply.send({
+                message: "Signed in successfully.",
+                user: {
+                    id: user.id,
+                    email: user.email ?? "",
+                    name: user.name,
+                    role: user.role,
+                    permissions,
+                },
+            });
+        },
+    );
+
     app.post<{ Body: { mobile: string; password: string } }>(
         "/auth/agent/login",
         {
@@ -191,6 +242,51 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                     permissions,
                 },
             });
+        },
+    );
+
+    app.get(
+        "/auth/profile",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Get the signed-in agent or member's own profile",
+                security: [{ sessionCookie: [] }],
+            },
+        },
+        async (request, reply) => {
+            const { userId, role } = request.session;
+            if (!userId) return reply.status(401).send({ error: "Not authenticated" });
+            if (role !== "employee" && role !== "member") {
+                return reply.status(403).send({ error: "Member or employee account required." });
+            }
+            const profile = await AuthUserRepository.findOwnProfile(userId, role);
+            if (!profile) return reply.status(401).send({ error: "Not authenticated" });
+            return reply.header("Cache-Control", "private, no-store").send({ profile });
+        },
+    );
+
+    app.get(
+        "/auth/profile/photo",
+        {
+            schema: {
+                tags: ["Mobile app authentication"],
+                summary: "Get a temporary link to the signed-in user's profile photo",
+                security: [{ sessionCookie: [] }],
+            },
+        },
+        async (request, reply) => {
+            const { userId, role } = request.session;
+            if (!userId) return reply.status(401).send({ error: "Not authenticated" });
+            if (role !== "employee" && role !== "member") {
+                return reply.status(403).send({ error: "Member or employee account required." });
+            }
+            const photo = await AuthUserRepository.findOwnPhoto(userId, role);
+            if (!photo) return reply.status(401).send({ error: "Not authenticated" });
+            const download = photo.reference
+                ? await createProfilePhotoDownload(role, photo.reference)
+                : null;
+            return reply.header("Cache-Control", "private, no-store").send(download ?? { url: null });
         },
     );
 

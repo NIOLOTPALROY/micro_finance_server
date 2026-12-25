@@ -67,15 +67,14 @@ describe("Member management personal information", () => {
         expect(documentedDeleteOperation).toContain("404");
         const documentedOperation = JSON.stringify(operation ?? {});
         expect(documentedOperation).toContain(
-            "Flat registration payload grouped by member section",
+            "Member registration details matching the registration form",
         );
-        expect(documentedOperation).toContain("member_personal_information");
-        expect(documentedOperation).toContain("member_addresses");
-        expect(documentedOperation).toContain("member_financials");
-        expect(documentedOperation).toContain("member_kyc");
-        expect(documentedOperation).toContain("member_nominees");
-        expect(documentedOperation).toContain("member_bank_accounts");
         expect(documentedOperation).toContain("registered_by_employee_id");
+        expect(documentedOperation).not.toContain("member_financials");
+        expect(documentedOperation).not.toContain("member_nominees");
+        expect(documentedOperation).not.toContain("member_bank_accounts");
+        expect(documentedOperation).not.toContain("bank_name");
+        expect(documentedOperation).not.toContain("nominee_full_name");
         expect(
             app.swagger().paths?.["/api/members/registration-agents"]?.get?.summary,
         ).toBe("List employee registration agents");
@@ -421,35 +420,7 @@ describe("Member management personal information", () => {
         );
     });
 
-    it("rejects a future nominee date of birth before writing to the database", async () => {
-        const sessionResponse = await request(app.server)
-            .post("/__tests__/admin-session")
-            .send();
-        const cookie = sessionResponse.headers["set-cookie"];
-
-        const response = await request(app.server)
-            .post("/api/members")
-            .set("Cookie", Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""))
-            .send({
-                first_name: "Asha",
-                last_name: "Rao",
-                father_or_husband_name: "Mohan Rao",
-                date_of_birth: "1990-01-01",
-                gender: "female",
-                mobile_number: "+919876543210",
-                email: "asha@example.com",
-                initial_password: "pass1234",
-                nominee_date_of_birth: "2999-01-01",
-            });
-
-        expect(response.status).toBe(400);
-        expect(response.body).toHaveProperty(
-            "error",
-            "Birth dates cannot be in the future",
-        );
-    });
-
-    it("accepts fields from every registration form section", async () => {
+    it("validates registration fields used by the current form", async () => {
         const sessionResponse = await request(app.server)
             .post("/__tests__/admin-session")
             .send();
@@ -472,73 +443,13 @@ describe("Member management personal information", () => {
                 photograph_reference: "members/asha.jpg",
                 registration_date: "2026-01-01",
                 registration_status: "submitted",
-                member_category: "individual",
                 member_status: "submitted",
-                village_town: "Pune",
-                post_office: "Central",
-                police_station: "Pune",
-                gram_panchayat_municipality: "Pune Municipal Corporation",
-                district: "Pune",
-                state: "Maharashtra",
-                pin_code: "411001",
-                residence_type: "own",
-                years_at_current_address: 5,
                 present_address: "Present address",
-                permanent_address: "Permanent address",
-                address_verification_status: "pending",
-                family_members_count: 4,
-                earning_members_count: 2,
-                dependents_count: 2,
-                occupation: "Tailor",
-                member_monthly_income: 12000,
-                spouse_occupation: "Driver",
-                spouse_monthly_income: 10000,
-                other_household_income: 500,
-                monthly_household_expenses: 8000,
-                household_annual_income: 270000,
-                existing_loan_details: "No existing loan",
-                existing_monthly_loan_repayment: 0,
-                identity_proof_type: "government_id",
+                identity_proof_type: "aadhaar",
                 identity_proof_number: "ID-12345678",
-                nrlm_id: "NRLM-123456",
-                address_proof_type: "utility_bill",
-                address_proof_reference: "BILL-1234",
                 pan: "ABCDE1234F",
-                voter_id: "VOTER123456",
                 kyc_document_references: ["documents/kyc/front.jpg"],
                 kyc_status: "pending",
-                nominee_full_name: "Mohan Rao",
-                nominee_relationship: "spouse",
-                nominee_date_of_birth: "1988-01-01",
-                nominee_mobile_number: "+919876543212",
-                nominee_address: "Nominee address",
-                nominee_identity_proof: "NOMINEE-1234",
-                account_holder_name: "Asha Rao",
-                bank_name: "Example Bank",
-                bank_branch_name: "Pune",
-                bank_account_number: "123456789012",
-                ifsc_code: "EXAM0001234",
-                bank_account_type: "savings",
-                bank_document_reference: "documents/bank/passbook.jpg",
-                bank_verification_status: "pending",
-                center_name: "Central Center",
-                group_name: "Group A",
-                field_officer_name: "Officer One",
-                joining_date: "2026-02-01",
-                field_verification_status: "pending",
-                residence_verification_status: "pending",
-                income_verification_status: "pending",
-                credit_bureau_check_status: "consented",
-                credit_bureau_consent_reference: "CONSENT-123",
-                credit_bureau_consent_date: "2026-01-01T10:00:00Z",
-                privacy_notice_accepted: true,
-                communication_sms_consent: true,
-                communication_call_consent: true,
-                communication_consent_date: "2026-01-01T10:00:00Z",
-                member_declaration_signed: true,
-                kyc_approval_status: "pending",
-                internal_remarks: "Application received",
-                rejection_or_hold_reason: null,
             });
 
         expect(response.status).toBe(400);

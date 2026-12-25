@@ -32,13 +32,27 @@ const accountAmounts = `
 
 const specs: Record<string, ReportSpec> = {
   "loan-disbursement": {
-    sql: `SELECT pla.id::text AS "id", pla.loan_date::text AS "disbursementDate",
-                 pla.account_number AS "loanId", pa.applicant_name AS "borrowerName",
-                 'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
-                 pa.branch_name AS "branchName",
-                 COALESCE(assigned_user.id::text, '') AS "employeeId",
-                 pa.assigned_employee AS "employeeName", pla.amount::numeric AS "amount"
-          ${loanJoins}`,
+    sql: `SELECT * FROM (
+            SELECT pla.id::text AS "id", pla.loan_date::text AS "disbursementDate",
+                   pla.account_number AS "loanId", pa.applicant_name AS "borrowerName",
+                   'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
+                   pa.branch_name AS "branchName",
+                   COALESCE(assigned_user.id::text, '') AS "employeeId",
+                   pa.assigned_employee AS "employeeName", pla.amount::numeric AS "amount"
+            ${loanJoins}
+            UNION ALL
+            SELECT account.id::text AS "id", account.loan_date::text AS "disbursementDate",
+                   account.account_number AS "loanId", group_row.name AS "borrowerName",
+                   'Group'::text AS "loanType", group_row.branch_id::text AS "branchId",
+                   branch.name AS "branchName",
+                   COALESCE(group_row.assigned_agent_id::text, '') AS "employeeId",
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "employeeName",
+                   account.principal::numeric AS "amount"
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+          ) loan_disbursements`,
     dateExpression: `r."disbursementDate"::date`,
     filters: ["branchId", "employeeId", "loanType"],
     sortFields: ["disbursementDate", "loanId", "borrowerName", "amount", "branchName", "employeeName"],
@@ -46,22 +60,64 @@ const specs: Record<string, ReportSpec> = {
     summary: {
       totalDisbursed: "COALESCE(SUM(r.amount), 0)::numeric",
       loanCount: "COUNT(*)::int",
-      personalCount: "COUNT(*)::int",
-      groupCount: "0::int",
+      personalCount: "COUNT(*) FILTER (WHERE r.\"loanType\" = 'Personal')::int",
+      groupCount: "COUNT(*) FILTER (WHERE r.\"loanType\" = 'Group')::int",
     },
   },
   "active-closed-loans": {
-    sql: `SELECT pla.id::text AS "id", pla.account_number AS "loanId",
-                 pa.applicant_name AS "borrowerName", 'Personal'::text AS "loanType",
-                 COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
-                 COALESCE(assigned_user.id::text, '') AS "employeeId",
-                 pa.assigned_employee AS "employeeName", pla.loan_date::text AS "disbursementDate",
-                 pla.amount::numeric AS "principalAmount",
-                 ${accountAmounts}::numeric AS "outstandingAmount",
-                 CASE WHEN ${accountAmounts} <= 0 THEN 'Closed' ELSE 'Active' END AS "status"
-          ${loanJoins}
-          LEFT JOIN personal_loan_installments pi ON pi.account_id = pla.id
-          GROUP BY pla.id, pa.id, b.id, assigned_user.id`,
+    sql: `SELECT * FROM (
+            SELECT pla.id::text AS "id", pla.account_number AS "loanId",
+                   pa.applicant_name AS "borrowerName", 'Personal'::text AS "loanType",
+                   COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
+                   COALESCE(assigned_user.id::text, '') AS "employeeId",
+                   pa.assigned_employee AS "employeeName", pla.loan_date::text AS "disbursementDate",
+                   pla.amount::numeric AS "principalAmount",
+                   ${accountAmounts}::numeric AS "outstandingAmount",
+                   CASE WHEN ${accountAmounts} <= 0 THEN 'Closed' ELSE 'Active' END AS "status"
+            ${loanJoins}
+            LEFT JOIN personal_loan_installments pi ON pi.account_id = pla.id
+            GROUP BY pla.id, pa.id, b.id, assigned_user.id
+            UNION ALL
+            SELECT account.id::text AS "id", account.account_number AS "loanId",
+                   group_row.name AS "borrowerName", 'Group'::text AS "loanType",
+                   group_row.branch_id::text AS "branchId", branch.name AS "branchName",
+                   COALESCE(group_row.assigned_agent_id::text, '') AS "employeeId",
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "employeeName",
+                   account.loan_date::text AS "disbursementDate",
+                   account.principal::numeric AS "principalAmount",
+                   CASE WHEN EXISTS (
+                     SELECT 1 FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ) THEN GREATEST(COALESCE((
+                     SELECT SUM(installment.amount - installment.paid_amount)
+                     FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ), 0), 0)
+                   ELSE GREATEST(account.payable - COALESCE((
+                     SELECT SUM(repayment.amount)
+                     FROM group_loan_repayments repayment
+                     WHERE repayment.account_id = account.id
+                   ), 0), 0) END::numeric AS "outstandingAmount",
+                   CASE WHEN (
+                     CASE WHEN EXISTS (
+                       SELECT 1 FROM group_loan_installments installment
+                       WHERE installment.account_id = account.id
+                     ) THEN GREATEST(COALESCE((
+                       SELECT SUM(installment.amount - installment.paid_amount)
+                       FROM group_loan_installments installment
+                       WHERE installment.account_id = account.id
+                     ), 0), 0)
+                     ELSE GREATEST(account.payable - COALESCE((
+                       SELECT SUM(repayment.amount)
+                       FROM group_loan_repayments repayment
+                       WHERE repayment.account_id = account.id
+                     ), 0), 0) END
+                   ) <= 0 THEN 'Closed' ELSE 'Active' END AS "status"
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+          ) active_closed_loans`,
     dateExpression: `r."disbursementDate"::date`,
     filters: ["branchId", "employeeId", "loanType"],
     sortFields: ["loanId", "borrowerName", "disbursementDate", "principalAmount", "outstandingAmount", "status"],
@@ -73,21 +129,37 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "loan-application-status": {
-    sql: `SELECT pa.id::text AS "id", pa.application_number AS "applicationId",
-                 pa.applicant_name AS "applicantName", 'Personal'::text AS "loanType",
-                 COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
-                 COALESCE(assigned_user.id::text, '') AS "assignedEmployeeId",
-                 pa.assigned_employee AS "assignedEmployeeName",
-                 pa.requested_amount::numeric AS "requestedAmount",
-                 pa.application_date::text AS "applicationDate",
-                 CASE WHEN pa.status IN ('Approved', 'Disbursed') THEN 'Approved'
-                      WHEN pa.status = 'Rejected' THEN 'Rejected'
-                      ELSE 'Pending' END AS "status"
-          FROM personal_loan_applications pa
-          LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
-          LEFT JOIN employee_profiles ep
-            ON lower(concat_ws(' ', ep.first_name, ep.last_name)) = lower(pa.assigned_employee)
-          LEFT JOIN users assigned_user ON assigned_user.id = ep.employee_id`,
+    sql: `SELECT * FROM (
+            SELECT pa.id::text AS "id", pa.application_number AS "applicationId",
+                   pa.applicant_name AS "applicantName", 'Personal'::text AS "loanType",
+                   COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
+                   COALESCE(assigned_user.id::text, '') AS "assignedEmployeeId",
+                   pa.assigned_employee AS "assignedEmployeeName",
+                   pa.requested_amount::numeric AS "requestedAmount",
+                   pa.application_date::text AS "applicationDate",
+                   CASE WHEN pa.status IN ('Approved', 'Disbursed') THEN 'Approved'
+                        WHEN pa.status = 'Rejected' THEN 'Rejected'
+                        ELSE 'Pending' END AS "status"
+            FROM personal_loan_applications pa
+            LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
+            LEFT JOIN employee_profiles ep
+              ON lower(concat_ws(' ', ep.first_name, ep.last_name)) = lower(pa.assigned_employee)
+            LEFT JOIN users assigned_user ON assigned_user.id = ep.employee_id
+            UNION ALL
+            SELECT application.id::text AS "id", application.application_number AS "applicationId",
+                   group_row.name AS "applicantName", 'Group'::text AS "loanType",
+                   group_row.branch_id::text AS "branchId", branch.name AS "branchName",
+                   COALESCE(group_row.assigned_agent_id::text, '') AS "assignedEmployeeId",
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "assignedEmployeeName",
+                   application.requested_amount::numeric AS "requestedAmount",
+                   application.application_date::text AS "applicationDate",
+                   CASE WHEN application.status IN ('Approved', 'Disbursed') THEN 'Approved'
+                        WHEN application.status = 'Rejected' THEN 'Rejected'
+                        ELSE 'Pending' END AS "status"
+            FROM group_loan_applications application
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+          ) application_status`,
     dateExpression: `r."applicationDate"::date`,
     filters: ["branchId", "employeeId", "loanType"],
     employeeField: "assignedEmployeeId",
@@ -101,25 +173,48 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "personal-group-summary": {
-    sql: `SELECT COALESCE(b.id::text, '') || '-personal' AS "id",
-                 'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
-                 pa.branch_name AS "branchName", MAX(pa.application_date)::text AS "periodDate",
-                 COUNT(DISTINCT pa.id)::int AS "applicationCount",
-                 COUNT(DISTINCT pa.id) FILTER (
-                   WHERE pa.status IN ('Approved', 'Disbursed')
-                 )::int AS "approvedCount",
-                 COALESCE(SUM(pla.amount), 0)::numeric AS "disbursedAmount",
-                 COALESCE(SUM(CASE
-                   WHEN pla.id IS NOT NULL THEN GREATEST(
-                     pla.payable - COALESCE((
-                       SELECT SUM(pr.amount) FROM personal_loan_repayments pr
-                       WHERE pr.account_id = pla.id
-                     ), 0), 0)
-                   ELSE 0 END), 0)::numeric AS "outstandingAmount"
-          FROM personal_loan_applications pa
-          LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
-          LEFT JOIN personal_loan_accounts pla ON pla.application_id = pa.id
-          GROUP BY b.id, pa.branch_name`,
+    sql: `SELECT * FROM (
+            SELECT COALESCE(b.id::text, '') || '-personal' AS "id",
+                   'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
+                   pa.branch_name AS "branchName", MAX(pa.application_date)::text AS "periodDate",
+                   COUNT(DISTINCT pa.id)::int AS "applicationCount",
+                   COUNT(DISTINCT pa.id) FILTER (
+                     WHERE pa.status IN ('Approved', 'Disbursed')
+                   )::int AS "approvedCount",
+                   COALESCE(SUM(pla.amount), 0)::numeric AS "disbursedAmount",
+                   COALESCE(SUM(CASE
+                     WHEN pla.id IS NOT NULL THEN GREATEST(
+                       pla.payable - COALESCE((
+                         SELECT SUM(pr.amount) FROM personal_loan_repayments pr
+                         WHERE pr.account_id = pla.id
+                       ), 0), 0)
+                     ELSE 0 END), 0)::numeric AS "outstandingAmount"
+            FROM personal_loan_applications pa
+            LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
+            LEFT JOIN personal_loan_accounts pla ON pla.application_id = pa.id
+            GROUP BY b.id, pa.branch_name
+            UNION ALL
+            SELECT group_row.branch_id::text || '-group' AS "id",
+                   'Group'::text AS "loanType", group_row.branch_id::text AS "branchId",
+                   branch.name AS "branchName", MAX(application.application_date)::text AS "periodDate",
+                   COUNT(DISTINCT application.id)::int AS "applicationCount",
+                   COUNT(DISTINCT application.id) FILTER (
+                     WHERE application.status IN ('Approved', 'Disbursed')
+                   )::int AS "approvedCount",
+                   COALESCE(SUM(account.principal), 0)::numeric AS "disbursedAmount",
+                   COALESCE(SUM(CASE
+                     WHEN account.id IS NOT NULL THEN GREATEST(
+                       account.payable - COALESCE((
+                         SELECT SUM(repayment.amount) FROM group_loan_repayments repayment
+                         WHERE repayment.account_id = account.id
+                       ), 0), 0)
+                     ELSE 0 END), 0)::numeric AS "outstandingAmount"
+            FROM group_loan_applications application
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            LEFT JOIN group_loan_accounts account ON account.application_id = application.id
+            GROUP BY group_row.branch_id, branch.name
+          ) personal_group_summary`,
     dateExpression: `r."periodDate"::date`,
     filters: ["branchId", "loanType"],
     sortFields: ["branchName", "loanType", "applicationCount", "approvedCount", "disbursedAmount", "outstandingAmount"],
@@ -131,17 +226,49 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "outstanding-principal-interest": {
-    sql: `SELECT pla.id::text AS "id", pla.account_number AS "loanId",
-                 pa.applicant_name AS "borrowerName", 'Personal'::text AS "loanType",
-                 COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
-                 COALESCE(assigned_user.id::text, '') AS "employeeId",
-                 pa.assigned_employee AS "employeeName", CURRENT_DATE::text AS "asOfDate",
-                 'Not recorded'::text AS "principalOutstanding",
-                 'Not recorded'::text AS "interestOutstanding",
-                 ${accountAmounts}::numeric AS "totalOutstanding"
-          ${loanJoins}
-          LEFT JOIN personal_loan_installments pi ON pi.account_id = pla.id
-          GROUP BY pla.id, pa.id, b.id, assigned_user.id`,
+    sql: `SELECT * FROM (
+            SELECT pla.id::text AS "id", pla.account_number AS "loanId",
+                   pa.applicant_name AS "borrowerName", 'Personal'::text AS "loanType",
+                   COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
+                   COALESCE(assigned_user.id::text, '') AS "employeeId",
+                   pa.assigned_employee AS "employeeName", CURRENT_DATE::text AS "asOfDate",
+                   'Not recorded'::text AS "principalOutstanding",
+                   'Not recorded'::text AS "interestOutstanding",
+                   ${accountAmounts}::numeric AS "totalOutstanding"
+            ${loanJoins}
+            LEFT JOIN personal_loan_installments pi ON pi.account_id = pla.id
+            GROUP BY pla.id, pa.id, b.id, assigned_user.id
+            UNION ALL
+            SELECT account.id::text AS "id", account.account_number AS "loanId",
+                   group_row.name AS "borrowerName", 'Group'::text AS "loanType",
+                   group_row.branch_id::text AS "branchId", branch.name AS "branchName",
+                   COALESCE(group_row.assigned_agent_id::text, '') AS "employeeId",
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "employeeName",
+                   CURRENT_DATE::text AS "asOfDate",
+                   GREATEST(COALESCE((
+                     SELECT SUM(installment.principal_amount - installment.principal_paid)
+                     FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ), 0), 0)::numeric AS "principalOutstanding",
+                   GREATEST(COALESCE((
+                     SELECT SUM(installment.interest_amount - installment.interest_paid)
+                     FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ), 0), 0)::numeric AS "interestOutstanding",
+                   GREATEST(COALESCE((
+                     SELECT SUM(installment.amount - installment.paid_amount)
+                     FROM group_loan_installments installment
+                     WHERE installment.account_id = account.id
+                   ), account.payable - COALESCE((
+                     SELECT SUM(repayment.amount)
+                     FROM group_loan_repayments repayment
+                     WHERE repayment.account_id = account.id
+                   ), 0)), 0)::numeric AS "totalOutstanding"
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+          ) outstanding_rows`,
     dateExpression: `r."asOfDate"::date`,
     filters: ["branchId", "employeeId", "loanType"],
     sortFields: ["loanId", "borrowerName", "totalOutstanding", "asOfDate"],
@@ -153,17 +280,32 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "daily-collection": {
-    sql: `SELECT pr.id::text AS "id", pr.created_at::date::text AS "collectionDate",
-                 COALESCE(NULLIF(pr.reference, ''), pr.id::text) AS "receiptId",
-                 pr.received_by::text AS "collectorId", pr.received_by_name AS "collectorName",
-                 COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
-                 pa.application_number AS "loanId", pr.amount::numeric AS "amountCollected"
-          FROM personal_loan_repayments pr
-          JOIN personal_loan_accounts pla ON pla.id = pr.account_id
-          JOIN personal_loan_applications pa ON pa.id = pla.application_id
-          LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)`,
+    sql: `SELECT * FROM (
+            SELECT pr.id::text AS "id", pr.created_at::date::text AS "collectionDate",
+                   COALESCE(NULLIF(pr.reference, ''), pr.id::text) AS "receiptId",
+                   pr.received_by::text AS "collectorId", pr.received_by_name AS "collectorName",
+                   COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
+                   pa.application_number AS "loanId", 'Personal'::text AS "loanType",
+                   pr.amount::numeric AS "amountCollected"
+            FROM personal_loan_repayments pr
+            JOIN personal_loan_accounts pla ON pla.id = pr.account_id
+            JOIN personal_loan_applications pa ON pa.id = pla.application_id
+            LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
+            UNION ALL
+            SELECT repayment.id::text AS "id", repayment.created_at::date::text AS "collectionDate",
+                   COALESCE(NULLIF(repayment.reference, ''), repayment.id::text) AS "receiptId",
+                   repayment.received_by::text AS "collectorId", repayment.received_by_name AS "collectorName",
+                   group_row.branch_id::text AS "branchId", branch.name AS "branchName",
+                   account.account_number AS "loanId", 'Group'::text AS "loanType",
+                   repayment.amount::numeric AS "amountCollected"
+            FROM group_loan_repayments repayment
+            JOIN group_loan_accounts account ON account.id = repayment.account_id
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+          ) daily_collections`,
     dateExpression: `r."collectionDate"::date`,
-    filters: ["branchId", "employeeId"],
+    filters: ["branchId", "employeeId", "loanType"],
     employeeField: "collectorId",
     sortFields: ["collectionDate", "receiptId", "collectorName", "loanId", "amountCollected"],
     defaultSort: "collectionDate",
@@ -174,16 +316,33 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "due-upcoming-emi": {
-    sql: `SELECT pi.id::text AS "id", pi.due_date::text AS "dueDate",
-                 pla.account_number AS "loanId", pa.applicant_name AS "borrowerName",
-                 'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
-                 pa.branch_name AS "branchName", COALESCE(assigned_user.id::text, '') AS "employeeId",
-                 pa.assigned_employee AS "employeeName",
-                 (pi.amount - pi.paid_amount)::numeric AS "emiAmount",
-                 CASE WHEN pi.due_date <= CURRENT_DATE THEN 'Due' ELSE 'Upcoming' END AS "status"
-          ${loanJoins}
-          JOIN personal_loan_installments pi ON pi.account_id = pla.id
-          WHERE pi.paid_amount < pi.amount`,
+    sql: `SELECT * FROM (
+            SELECT pi.id::text AS "id", pi.due_date::text AS "dueDate",
+                   pla.account_number AS "loanId", pa.applicant_name AS "borrowerName",
+                   'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
+                   pa.branch_name AS "branchName", COALESCE(assigned_user.id::text, '') AS "employeeId",
+                   pa.assigned_employee AS "employeeName",
+                   (pi.amount - pi.paid_amount)::numeric AS "emiAmount",
+                   CASE WHEN pi.due_date <= CURRENT_DATE THEN 'Due' ELSE 'Upcoming' END AS "status"
+            ${loanJoins}
+            JOIN personal_loan_installments pi ON pi.account_id = pla.id
+            WHERE pi.paid_amount < pi.amount
+            UNION ALL
+            SELECT installment.id::text AS "id", installment.due_date::text AS "dueDate",
+                   account.account_number AS "loanId", group_row.name AS "borrowerName",
+                   'Group'::text AS "loanType", group_row.branch_id::text AS "branchId",
+                   branch.name AS "branchName",
+                   COALESCE(group_row.assigned_agent_id::text, '') AS "employeeId",
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "employeeName",
+                   (installment.amount - installment.paid_amount)::numeric AS "emiAmount",
+                   CASE WHEN installment.due_date <= CURRENT_DATE THEN 'Due' ELSE 'Upcoming' END AS "status"
+            FROM group_loan_installments installment
+            JOIN group_loan_accounts account ON account.id = installment.account_id
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            WHERE installment.paid_amount < installment.amount
+          ) due_upcoming`,
     dateExpression: `r."dueDate"::date`,
     filters: ["branchId", "employeeId", "loanType"],
     sortFields: ["dueDate", "loanId", "borrowerName", "emiAmount", "status"],
@@ -196,18 +355,39 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "overdue-defaulters": {
-    sql: `SELECT pla.id::text AS "id", pla.account_number AS "loanId",
-                 pa.applicant_name AS "borrowerName", pa.mobile_number AS "mobileNumber",
-                 'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
-                 pa.branch_name AS "branchName", COALESCE(assigned_user.id::text, '') AS "employeeId",
-                 pa.assigned_employee AS "employeeName", CURRENT_DATE::text AS "asOfDate",
-                 (CURRENT_DATE - MIN(pi.due_date))::int AS "daysOverdue",
-                 COUNT(pi.id)::int AS "overdueInstallments",
-                 COALESCE(SUM(pi.amount - pi.paid_amount), 0)::numeric AS "overdueAmount"
-          ${loanJoins}
-          JOIN personal_loan_installments pi ON pi.account_id = pla.id
-          WHERE pi.due_date < CURRENT_DATE AND pi.paid_amount < pi.amount
-          GROUP BY pla.id, pa.id, b.id, assigned_user.id`,
+    sql: `SELECT * FROM (
+            SELECT pla.id::text AS "id", pla.account_number AS "loanId",
+                   pa.applicant_name AS "borrowerName", pa.mobile_number AS "mobileNumber",
+                   'Personal'::text AS "loanType", COALESCE(b.id::text, '') AS "branchId",
+                   pa.branch_name AS "branchName", COALESCE(assigned_user.id::text, '') AS "employeeId",
+                   pa.assigned_employee AS "employeeName", CURRENT_DATE::text AS "asOfDate",
+                   (CURRENT_DATE - MIN(pi.due_date))::int AS "daysOverdue",
+                   COUNT(pi.id)::int AS "overdueInstallments",
+                   COALESCE(SUM(pi.amount - pi.paid_amount), 0)::numeric AS "overdueAmount"
+            ${loanJoins}
+            JOIN personal_loan_installments pi ON pi.account_id = pla.id
+            WHERE pi.due_date < CURRENT_DATE AND pi.paid_amount < pi.amount
+            GROUP BY pla.id, pa.id, b.id, assigned_user.id
+            UNION ALL
+            SELECT account.id::text AS "id", account.account_number AS "loanId",
+                   group_row.name AS "borrowerName", 'Not recorded'::text AS "mobileNumber",
+                   'Group'::text AS "loanType", group_row.branch_id::text AS "branchId",
+                   branch.name AS "branchName",
+                   COALESCE(group_row.assigned_agent_id::text, '') AS "employeeId",
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "employeeName",
+                   CURRENT_DATE::text AS "asOfDate",
+                   (CURRENT_DATE - MIN(installment.due_date))::int AS "daysOverdue",
+                   COUNT(installment.id)::int AS "overdueInstallments",
+                   COALESCE(SUM(installment.amount - installment.paid_amount), 0)::numeric AS "overdueAmount"
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            JOIN group_loan_installments installment ON installment.account_id = account.id
+            WHERE installment.due_date < CURRENT_DATE AND installment.paid_amount < installment.amount
+            GROUP BY account.id, account.account_number, group_row.name, group_row.branch_id,
+                     branch.name, group_row.assigned_agent_id, group_row.assigned_agent_name
+          ) overdue_rows`,
     filters: ["branchId", "employeeId", "loanType"],
     sortFields: ["loanId", "borrowerName", "daysOverdue", "overdueInstallments", "overdueAmount"],
     defaultSort: "daysOverdue",
@@ -232,6 +412,20 @@ const specs: Record<string, ReportSpec> = {
             WHERE pi.due_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
                                   AND COALESCE($$to$$::date, 'infinity'::date)
             GROUP BY pla.id, b.id, pa.branch_name, assigned_user.id, pa.assigned_employee
+            UNION ALL
+            SELECT account.id, group_row.branch_id::text AS branch_id, branch.name AS branch_name,
+                   COALESCE(group_row.assigned_agent_id::text, '') AS employee_id,
+                   COALESCE(group_row.assigned_agent_name, 'Unassigned') AS assigned_employee,
+                   SUM(installment.amount)::numeric AS amount_due
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            JOIN group_loan_installments installment ON installment.account_id = account.id
+            WHERE installment.due_date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                            AND COALESCE($$to$$::date, 'infinity'::date)
+            GROUP BY account.id, group_row.branch_id, branch.name,
+                     group_row.assigned_agent_id, group_row.assigned_agent_name
           ), collected AS (
             SELECT pla.id, SUM(pr.amount)::numeric AS amount_collected
             FROM personal_loan_accounts pla
@@ -239,6 +433,13 @@ const specs: Record<string, ReportSpec> = {
             WHERE pr.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
                                           AND COALESCE($$to$$::date, 'infinity'::date)
             GROUP BY pla.id
+            UNION ALL
+            SELECT account.id, SUM(repayment.amount)::numeric AS amount_collected
+            FROM group_loan_accounts account
+            JOIN group_loan_repayments repayment ON repayment.account_id = account.id
+            WHERE repayment.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                                AND COALESCE($$to$$::date, 'infinity'::date)
+            GROUP BY account.id
           )
           SELECT COALESCE(due.branch_id, '') AS "branchId", due.branch_name AS "branchName",
                  COALESCE(due.employee_id, '') AS "employeeId",
@@ -397,19 +598,28 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "employee-performance": {
-    sql: `SELECT emp.id::text AS "id", emp.id::text AS "employeeId",
+    sql: `WITH repayment_activity AS (
+            SELECT pr.received_by AS employee_id, pr.account_id, pr.amount
+            FROM personal_loan_repayments pr
+            WHERE pr.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                            AND COALESCE($$to$$::date, 'infinity'::date)
+            UNION ALL
+            SELECT repayment.received_by AS employee_id, repayment.account_id, repayment.amount
+            FROM group_loan_repayments repayment
+            WHERE repayment.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
+                                                AND COALESCE($$to$$::date, 'infinity'::date)
+          )
+          SELECT emp.id::text AS "id", emp.id::text AS "employeeId",
                  concat_ws(' ', ep.first_name, ep.last_name) AS "employeeName",
                  COALESCE(b.id::text, '') AS "branchId", COALESCE(b.name, 'Unassigned') AS "branchName",
                  CURRENT_DATE::text AS "periodDate", 'Not recorded'::text AS "targetAmount",
-                 COALESCE(SUM(pr.amount), 0)::numeric AS "achievedAmount",
+                 COALESCE(SUM(activity.amount), 0)::numeric AS "achievedAmount",
                  'Not recorded'::text AS "achievementPercent",
-                 COUNT(DISTINCT pr.account_id)::int AS "loansServiced"
+                 COUNT(DISTINCT activity.account_id)::int AS "loansServiced"
           FROM users emp
           JOIN employee_profiles ep ON ep.employee_id = emp.id
           LEFT JOIN branches b ON b.id = emp.branch_id
-          LEFT JOIN personal_loan_repayments pr ON pr.received_by = emp.id
-            AND pr.created_at::date BETWEEN COALESCE($$from$$::date, '-infinity'::date)
-                                        AND COALESCE($$to$$::date, 'infinity'::date)
+          LEFT JOIN repayment_activity activity ON activity.employee_id = emp.id
           WHERE emp.role = 'employee'
           GROUP BY emp.id, ep.first_name, ep.last_name, b.id, b.name`,
     filters: ["branchId", "employeeId"],
@@ -422,19 +632,38 @@ const specs: Record<string, ReportSpec> = {
     },
   },
   "income-report": {
-    sql: `SELECT pr.created_at::date::text AS "incomeDate",
-                 COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
+    sql: `WITH collections AS (
+            SELECT pr.created_at::date AS collection_date,
+                   COALESCE(b.id::text, '') AS branch_id,
+                   pa.branch_name AS branch_name,
+                   SUM(pr.amount)::numeric AS recorded_collections
+            FROM personal_loan_repayments pr
+            JOIN personal_loan_accounts pla ON pla.id = pr.account_id
+            JOIN personal_loan_applications pa ON pa.id = pla.application_id
+            LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
+            GROUP BY pr.created_at::date, b.id, pa.branch_name
+            UNION ALL
+            SELECT repayment.created_at::date AS collection_date,
+                   group_row.branch_id::text AS branch_id,
+                   branch.name AS branch_name,
+                   SUM(repayment.amount)::numeric AS recorded_collections
+            FROM group_loan_repayments repayment
+            JOIN group_loan_accounts account ON account.id = repayment.account_id
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            GROUP BY repayment.created_at::date, group_row.branch_id, branch.name
+          )
+          SELECT collection_date::text AS "incomeDate",
+                 branch_id AS "branchId", branch_name AS "branchName",
                  'Not recorded'::text AS "interestIncome",
                  'Not recorded'::text AS "processingFees",
                  'Not recorded'::text AS "penalties",
                  'Not recorded'::text AS "totalIncome",
-                 SUM(pr.amount)::numeric AS "recordedCollections",
-                 pr.created_at::date::text || '-' || COALESCE(b.id::text, '') AS "id"
-          FROM personal_loan_repayments pr
-          JOIN personal_loan_accounts pla ON pla.id = pr.account_id
-          JOIN personal_loan_applications pa ON pa.id = pla.application_id
-          LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
-          GROUP BY pr.created_at::date, b.id, pa.branch_name`,
+                 SUM(recorded_collections)::numeric AS "recordedCollections",
+                 collection_date::text || '-' || branch_id AS "id"
+          FROM collections
+          GROUP BY collection_date, branch_id, branch_name`,
     dateExpression: `r."incomeDate"::date`,
     filters: ["branchId"],
     sortFields: ["incomeDate", "branchName", "recordedCollections"],
@@ -456,6 +685,17 @@ const specs: Record<string, ReportSpec> = {
             JOIN personal_loan_applications pa ON pa.id = pla.application_id
             LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
             GROUP BY pr.created_at::date, b.id, pa.branch_name
+            UNION ALL
+            SELECT repayment.created_at::date AS movement_date,
+                   group_row.branch_id::text AS branch_id,
+                   branch.name AS branch_name,
+                   SUM(repayment.amount)::numeric AS cash_in, 0::numeric AS cash_out
+            FROM group_loan_repayments repayment
+            JOIN group_loan_accounts account ON account.id = repayment.account_id
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            GROUP BY repayment.created_at::date, group_row.branch_id, branch.name
             UNION ALL
             SELECT e.expense_date, COALESCE(e.branch_id::text, ''),
                    COALESCE(b.name, 'Head Office'), 0::numeric,
@@ -495,6 +735,17 @@ const specs: Record<string, ReportSpec> = {
             JOIN personal_loan_applications pa ON pa.id = pla.application_id
             LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
             GROUP BY date_trunc('month', pla.loan_date), b.id, b.name, pa.branch_name
+            UNION ALL
+            SELECT date_trunc('month', account.loan_date)::date AS period_date,
+                   group_row.branch_id::text AS branch_id,
+                   COALESCE(branch.name, 'Unassigned') AS branch_name,
+                   SUM(account.principal)::numeric AS loan_amount,
+                   0::numeric AS operating_expenses
+            FROM group_loan_accounts account
+            JOIN group_loan_applications application ON application.id = account.application_id
+            JOIN loan_groups group_row ON group_row.id = application.group_id
+            LEFT JOIN branches branch ON branch.id = group_row.branch_id
+            GROUP BY date_trunc('month', account.loan_date), group_row.branch_id, branch.name
             UNION ALL
             SELECT date_trunc('month', e.expense_date)::date AS period_date,
                    COALESCE(e.branch_id::text, '') AS branch_id,
@@ -620,25 +871,43 @@ export class ReportsRepository {
     if (reportId === "loan-disbursement" && query.groupBy === "monthly") {
       spec = {
         ...spec,
-        sql: `SELECT to_char(date_trunc('month', pla.loan_date), 'YYYY-MM') AS "month",
-                     COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
-                     COALESCE(assigned_user.id::text, '') AS "employeeId",
-                     pa.assigned_employee AS "employeeName", 'Personal'::text AS "loanType",
-                     COUNT(*)::int AS "loanCount", SUM(pla.amount)::numeric AS "amount",
-                     to_char(date_trunc('month', pla.loan_date), 'YYYY-MM') || '-' ||
-                       COALESCE(b.id::text, '') || '-' ||
-                       COALESCE(assigned_user.id::text, '') AS "id"
-              ${loanJoins}
-              GROUP BY date_trunc('month', pla.loan_date), b.id, pa.branch_name,
-                       assigned_user.id, pa.assigned_employee`,
+        sql: `SELECT * FROM (
+                SELECT to_char(date_trunc('month', pla.loan_date), 'YYYY-MM') AS "month",
+                       COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
+                       COALESCE(assigned_user.id::text, '') AS "employeeId",
+                       pa.assigned_employee AS "employeeName", 'Personal'::text AS "loanType",
+                       COUNT(*)::int AS "loanCount", SUM(pla.amount)::numeric AS "amount",
+                       to_char(date_trunc('month', pla.loan_date), 'YYYY-MM') || '-personal-' ||
+                         COALESCE(b.id::text, '') || '-' ||
+                         COALESCE(assigned_user.id::text, '') AS "id"
+                ${loanJoins}
+                GROUP BY date_trunc('month', pla.loan_date), b.id, pa.branch_name,
+                         assigned_user.id, pa.assigned_employee
+                UNION ALL
+                SELECT to_char(date_trunc('month', account.loan_date), 'YYYY-MM') AS "month",
+                       group_row.branch_id::text AS "branchId", branch.name AS "branchName",
+                       COALESCE(group_row.assigned_agent_id::text, '') AS "employeeId",
+                       COALESCE(group_row.assigned_agent_name, 'Unassigned') AS "employeeName",
+                       'Group'::text AS "loanType",
+                       COUNT(*)::int AS "loanCount", SUM(account.principal)::numeric AS "amount",
+                       to_char(date_trunc('month', account.loan_date), 'YYYY-MM') || '-group-' ||
+                         group_row.branch_id::text || '-' ||
+                         COALESCE(group_row.assigned_agent_id::text, '') AS "id"
+                FROM group_loan_accounts account
+                JOIN group_loan_applications application ON application.id = account.application_id
+                JOIN loan_groups group_row ON group_row.id = application.group_id
+                LEFT JOIN branches branch ON branch.id = group_row.branch_id
+                GROUP BY date_trunc('month', account.loan_date), group_row.branch_id, branch.name,
+                         group_row.assigned_agent_id, group_row.assigned_agent_name
+              ) monthly_disbursements`,
         dateExpression: `to_date(r."month" || '-01', 'YYYY-MM-DD')`,
         sortFields: ["month", "branchName", "employeeName", "loanCount", "amount"],
         defaultSort: "month",
         summary: {
           totalDisbursed: "COALESCE(SUM(r.amount), 0)::numeric",
           loanCount: "COALESCE(SUM(r.\"loanCount\"), 0)::int",
-          personalCount: "COALESCE(SUM(r.\"loanCount\"), 0)::int",
-          groupCount: "0::int",
+          personalCount: "COALESCE(SUM(r.\"loanCount\") FILTER (WHERE r.\"loanType\" = 'Personal'), 0)::int",
+          groupCount: "COALESCE(SUM(r.\"loanCount\") FILTER (WHERE r.\"loanType\" = 'Group'), 0)::int",
         },
       };
     }

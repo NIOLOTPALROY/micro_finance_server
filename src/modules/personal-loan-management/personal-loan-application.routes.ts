@@ -1155,6 +1155,7 @@ export async function personalLoanApplicationRoutes(
             const query: PersonalLoanCollectionQuery = {
                 fromDate: request.query.from_date,
                 toDate: request.query.to_date,
+                search: request.query.search,
                 status: request.query.status ?? "all",
                 page: request.query.page ?? 1,
                 limit: request.query.limit ?? 50,

@@ -305,12 +305,41 @@ export async function createMemberFileDownload(
 ): Promise<{ url: string; expires_in: number }> {
   const config = getStorageConfig();
   const file = await headMemberFile(key, config);
+  return signDownload(config, key, file.contentType, inline || file.category === "image");
+}
+
+export async function createProfilePhotoDownload(
+  role: "member" | "employee",
+  reference: string,
+): Promise<{ url: string; expires_in: number } | null> {
+  const config = getStorageConfig();
+  if (role === "member") {
+    if (categoryForKey(reference, config) !== "image") return null;
+    return createMemberFileDownload(reference, true);
+  }
+
+  // Employee profiles have no photo column. Each user has one private object,
+  // named by the database UUID, independent of the uploaded image format.
+  const key = `employees/photos/${reference}`;
+  let head;
+  try {
+    head = await config.client.send(new HeadObjectCommand({ Bucket: config.bucket, Key: key }));
+  } catch (error) {
+    if (isMissingObjectError(error)) return null;
+    throw error;
+  }
+  if (!head.ContentType || !fileTypeForContentType("image", head.ContentType) ||
+      !head.ContentLength || head.ContentLength > config.maxBytes.image) return null;
+  return signDownload(config, key, head.ContentType, true);
+}
+
+async function signDownload(config: StorageConfig, key: string, contentType: string, inline: boolean) {
   const command = new GetObjectCommand({
     Bucket: config.bucket,
     Key: key,
-    ResponseContentType: file.contentType,
+    ResponseContentType: contentType,
     ResponseContentDisposition:
-      inline || file.category === "image" ? "inline" : "attachment",
+      inline ? "inline" : "attachment",
   });
   const url = await getSignedUrl(config.client, command, {
     expiresIn: config.downloadExpiresIn,
@@ -360,21 +389,6 @@ export async function validateMemberFileReferences(
   }> = [];
   if (input.photograph_reference) {
     references.push({ key: input.photograph_reference, category: "image" });
-  }
-  if (input.bank_document_reference) {
-    references.push({
-      key: input.bank_document_reference,
-      category: "document",
-    });
-  }
-  if (input.signature_reference) {
-    references.push({ key: input.signature_reference, category: "document" });
-  }
-  if (input.address_proof_file_reference) {
-    references.push({
-      key: input.address_proof_file_reference,
-      category: "document",
-    });
   }
   if (input.id_proof_reference) {
     references.push({ key: input.id_proof_reference, category: "document" });

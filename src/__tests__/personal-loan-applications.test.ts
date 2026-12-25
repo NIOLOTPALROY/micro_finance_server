@@ -256,6 +256,37 @@ describe("Personal loan application API", () => {
     }
   });
 
+  it("passes collection search filters to the persisted installment query", async () => {
+    const findCollections = vi.spyOn(
+      PersonalLoanAccountRepository,
+      "findCollectionInstallments",
+    ).mockResolvedValue({
+      data: [],
+      total: 0,
+      summary: { scheduled: 0, paid: 0, outstanding: 0 },
+    });
+
+    try {
+      const client = request.agent(app.server);
+      await client.post("/__tests__/admin-session").send();
+      const response = await client.get(
+        "/api/personal-loan-collections?search=MEM-0001&status=unpaid&page=2&limit=10",
+      );
+
+      expect(response.status).toBe(200);
+      expect(findCollections).toHaveBeenCalledWith({
+        fromDate: undefined,
+        toDate: undefined,
+        search: "MEM-0001",
+        status: "unpaid",
+        page: 2,
+        limit: 10,
+      });
+    } finally {
+      findCollections.mockRestore();
+    }
+  });
+
   it("allows an employee mobile client to list applications and complete a proof upload", async () => {
     const permissionQuery = spyOnPoolQueryPreservingSessions(() => ({
       rows: [{}],
