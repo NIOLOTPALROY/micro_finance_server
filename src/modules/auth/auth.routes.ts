@@ -39,6 +39,30 @@ async function createSession(
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
+    // Share the attempt budget across employee number, phone and email on both routes.
+    const attempts = new Map<string, { count: number; until: number; updatedAt: number }>();
+    async function verifyLoginPassword(user: User, password: string): Promise<boolean> {
+        if (!user.password_hash) return false;
+        if (user.role !== "employee") return verifyPassword(password, user.password_hash);
+        const updatedAt = user.updated_at.getTime();
+        let window = attempts.get(user.id);
+        if (!window || window.until <= Date.now() || window.updatedAt !== updatedAt) {
+            window = { count: 0, until: Date.now() + 5 * 60_000, updatedAt };
+            attempts.set(user.id, window);
+        }
+        if (window.count >= 5) return false;
+        window.count += 1;
+        const valid = await verifyPassword(password, user.password_hash);
+        if (valid && attempts.get(user.id) === window) attempts.delete(user.id);
+        return valid;
+    }
+    const resetAttempts = setInterval(() => {
+        for (const [id, window] of attempts) if (window.until <= Date.now()) attempts.delete(id);
+    }, 5 * 60_000);
+    resetAttempts.unref();
+    app.addHook("onClose", async () => { clearInterval(resetAttempts); });
+
+
     app.post<{ Body: { mobile: string; password: string } }>(
         "/auth/member/login",
         {
@@ -89,17 +113,19 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
         },
     );
 
-    app.post<{ Body: { mobile: string; password: string } }>(
+    app.post<{ Body: { identifier?: string; mobile?: string; password: string } }>(
         "/auth/agent/login",
         {
             schema: {
                 tags: ["Mobile app authentication"],
-                summary: "Sign in an agent with mobile number and password",
+                summary: "Sign in an agent with employee ID, work email or mobile number and password",
                 body: {
                     type: "object",
                     additionalProperties: false,
-                    required: ["mobile", "password"],
+                    required: ["password"],
+                    oneOf: [{ required: ["identifier"] }, { required: ["mobile"] }],
                     properties: {
+                        identifier: { type: "string", minLength: 1, maxLength: 255 },
                         mobile: { type: "string", minLength: 8, maxLength: 20 },
                         password: { type: "string", minLength: 1, maxLength: 128 },
                     },
@@ -115,15 +141,17 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             },
         },
         async (request, reply) => {
-            const user = await AuthUserRepository.findEmployeeByMobile(request.body.mobile);
+            const user = await AuthUserRepository.findEmployeeByIdentifier(
+                request.body.identifier ?? request.body.mobile ?? "",
+            );
             if (
                 !user ||
                 user.role !== "employee" ||
                 user.employee_status !== "active" ||
                 !user.password_hash ||
-                !(await verifyPassword(request.body.password, user.password_hash))
+                !(await verifyLoginPassword(user, request.body.password))
             ) {
-                return reply.status(401).send({ error: "Invalid mobile number or password." });
+                return reply.status(401).send({ error: "Invalid employee ID, email, mobile number or password." });
             }
             const permissions = await createSession(request, user);
             return reply.send({
@@ -146,7 +174,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
                 tags: ["Mobile app authentication"],
                 summary: "Sign in with email or registered mobile number and password",
                 description:
-                    "Authenticates an employee by email or a member by registered mobile number using a password, then starts a cookie session.",
+                    "Authenticates an employee by ID or email or a member by registered mobile number using a password, then starts a cookie session.",
                 body: {
                     type: "object",
                     additionalProperties: false,
@@ -172,14 +200,16 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             const identifier = (request.body.identifier ?? request.body.email ?? "").trim();
             const user = identifier.includes("@")
                 ? await AuthUserRepository.findByEmail(identifier)
-                : await AuthUserRepository.findMemberByMobile(identifier);
+                : /^EMP-/i.test(identifier)
+                    ? await AuthUserRepository.findEmployeeByIdentifier(identifier)
+                    : await AuthUserRepository.findMemberByMobile(identifier);
             if (
                 !user ||
                 (!user.email && user.role !== "member") ||
                 !user.password_hash ||
                 (user.role === "member" && user.member_status === "inactive") ||
                 (user.role === "employee" && user.employee_status !== "active") ||
-                !(await verifyPassword(request.body.password, user.password_hash))
+                !(await verifyLoginPassword(user, request.body.password))
             ) {
                 return reply.status(401).send({ error: "Invalid email or password." });
             }

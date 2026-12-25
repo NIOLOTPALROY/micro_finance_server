@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import request from 'supertest';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { getTestApp } from '../utils/test/setup';
 import { seedDatabase } from '../utils/test/db';
 import { AuthUserRepository } from '../modules/auth/auth.repository';
@@ -51,7 +51,7 @@ describe('Auth Functionality', () => {
     expect(specification.paths?.['/api/auth/member-login/request']).toBeUndefined();
     expect(specification.paths?.['/api/auth/member-login/verify']).toBeUndefined();
     expect(specification.paths?.['/api/auth/agent/login']?.post?.summary)
-      .toBe('Sign in an agent with mobile number and password');
+      .toBe('Sign in an agent with employee ID, work email or mobile number and password');
   });
 
   it('should allow an admin to log in', async () => {
@@ -199,6 +199,52 @@ describe('Auth Functionality', () => {
     } finally {
       findByMobile.mockRestore();
       findPermissions.mockRestore();
+    }
+  });
+
+  it('uses a reset password for an active employee across agent identifiers', async () => {
+    const admin = await request(app.server).post('/api/auth/login')
+      .send({ email: 'admin1@example.com', password: 'password123' }).expect(200);
+    const email = `agent-${randomUUID()}@example.test`;
+    const { rows: [agent] } = await pool.query(
+      `INSERT INTO users (name, email, role, employee_status, password_hash)
+       VALUES ('Test Agent', $1, 'employee', 'active', $2) RETURNING id`,
+      [email, createHash('sha256').update('old-password').digest('hex')],
+    );
+    try {
+      const { rows: [profile] } = await pool.query(
+        `INSERT INTO employee_profiles (employee_id, first_name, mobile_number)
+         VALUES ($1, 'Test', '9812312345') RETURNING employee_number`, [agent.id],
+      );
+      await pool.query(
+        `INSERT INTO employee_permissions (employee_id, permission, granted_by)
+         VALUES ($1, 'members.read', $2)`, [agent.id, admin.body.user.id],
+      );
+      const id = profile.employee_number;
+      const reset = (password: string) => request(app.server).patch(`/api/employees/${agent.id}`)
+        .set('Cookie', getSessionCookie(admin)).send({ password });
+      const login = (identifier: string, password: string) => request(app.server)
+        .post('/api/auth/agent/login').send({ identifier, password });
+
+      for (const invalid of ['abc', 'abcdefg', '    ']) await reset(invalid).expect(400);
+      await reset('A1b2').expect(200);
+      await login(id, 'old-password').expect(401);
+      for (const identifier of [id, id.toLowerCase(), email.toUpperCase(), '+91 98123 12345']) {
+        const res = await login(identifier, 'A1b2').expect(200);
+        expect(res.body.user).toMatchObject({ id: agent.id, role: 'employee', permissions: ['members.read'] });
+        await request(app.server).get('/api/auth/me').set('Cookie', getSessionCookie(res)).expect(200);
+      }
+      await login('admin1@example.com', 'password123').expect(401);
+      for (let i = 0; i < 5; i++) await login(id, 'wrong').expect(401);
+      await login(email, 'A1b2').expect(401);
+      await reset('bCd345').expect(200);
+      await login(id, 'A1b2').expect(401);
+      await login(id, 'bCd345').expect(200);
+      await request(app.server).post('/api/auth/login').send({ identifier: id, password: 'bCd345' }).expect(200);
+      await pool.query("UPDATE users SET employee_status = 'inactive' WHERE id = $1", [agent.id]);
+      await login(id, 'bCd345').expect(401);
+    } finally {
+      await pool.query('DELETE FROM users WHERE id = $1', [agent.id]);
     }
   });
 

@@ -46,6 +46,24 @@ export class AuthUserRepository {
     return result.rows[0] as User;
   }
 
+  static async findEmployeeByIdentifier(value: string): Promise<User | undefined> {
+    const identifier = value.trim();
+    if (/^[+\d() -]+$/.test(identifier)) return this.findEmployeeByMobile(identifier);
+    const email = identifier.includes("@");
+    if (!email && !/^EMP-\d+$/i.test(identifier)) return undefined;
+
+    const result = await pool.query<User>(
+      `SELECT u.*
+       FROM users u
+       JOIN employee_profiles p ON p.employee_id = u.id
+       WHERE u.role = 'employee' AND u.employee_status = 'active'
+         AND ${email ? "lower(u.email) = lower($1)" : "p.employee_number = $1"}
+       LIMIT 2`,
+      [email ? identifier : identifier.toUpperCase()],
+    );
+    return result.rows.length === 1 ? result.rows[0] : undefined;
+  }
+
   static async findEmployeeByMobile(mobile: string): Promise<User | undefined> {
     const digits = normalizeMobileNumber(mobile);
     if (digits.length < 8 || digits.length > 15) return undefined;
