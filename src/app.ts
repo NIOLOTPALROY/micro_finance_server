@@ -51,7 +51,8 @@ export async function buildApp() {
         throw new Error("CORS_ALLOWED_ORIGINS must contain the trusted frontend origins in production.");
     }
     const app = fastify({
-        logger: true,
+        // PostgreSQL error details can contain the entire rejected row.
+        logger: { redact: ["err.detail"] },
         trustProxy: true,
         requestTimeout: 10_000,
         keepAliveTimeout: 5_000,

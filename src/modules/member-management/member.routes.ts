@@ -242,8 +242,25 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             }
 
             await validateMemberFileReferences(req.body);
-            const member = await MemberRepository.create(req.body, actorId);
-            return reply.status(201).send({ member });
+            try {
+                const member = await MemberRepository.create(req.body, actorId);
+                return reply.status(201).send({ member });
+            } catch (error) {
+                if (error instanceof Error && "code" in error && error.code === "23514"
+                    && "constraint" in error && (
+                        error.constraint === "users_member_status_check"
+                        || error.constraint === "users_registration_status_check"
+                    )) {
+                    req.log.error(
+                        { constraint: error.constraint },
+                        "Member registration blocked. Check migration 044_direct_member_activation.",
+                    );
+                    return reply.status(503).send({
+                        error: "Member registration needs a database update. Please contact your administrator.",
+                    });
+                }
+                throw error;
+            }
         },
     );
 
