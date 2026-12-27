@@ -330,7 +330,7 @@ registration and hand it to the member securely. Member passwords must be
 4-8 characters. No registration email is sent. Staff with `members.update` can
 set a new password for an existing member.
 
-Accepted loan applications, disbursements, and installment reminders are
+Accepted loan applications, disbursements, repayment receipts, and installment reminders are
 delivered by the Resend email outbox. Configure `RESEND_API_KEY` and
 `RESEND_FROM`. Create an API key in the Resend dashboard and verify your
 sending domain; use an address on that verified domain for `RESEND_FROM`.
@@ -339,6 +339,15 @@ Without Resend configuration, queued notifications remain pending. Members
 need a registered email address to receive notifications. Reminder emails are
 queued after 09:00 Asia/Kolkata time for unpaid installments due three days
 later.
+
+Apply migration `042_repayment_receipt_emails.sql` before deploying the updated
+API and email worker together. Each new personal-loan payment queues one
+receipt in the payment transaction. This includes partial payments and
+verified manual UPI payments. Submitting or rejecting a UPI claim sends no
+receipt. The worker checks the queue every minute and sends to the member's
+registered contact email. A missing email marks the notification as failed.
+Temporary delivery failures retry without changing the repayment. Existing
+payments are not backfilled.
 
 Migration `040_email_notifications_and_member_passwords.sql` creates the email
 outbox and removes WhatsApp delivery/log tables, OTP tables, and WhatsApp

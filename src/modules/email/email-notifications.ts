@@ -6,6 +6,7 @@ import { pool } from "../../shared/database/pool";
 export type EmailNotificationType =
     | "loan_application_accepted"
     | "loan_disbursed"
+    | "repayment_received"
     | "payment_due_reminder";
 
 interface OutboxRow extends QueryResultRow {
@@ -22,6 +23,9 @@ interface EmailData extends QueryResultRow {
     application_number?: string;
     account_number?: string;
     amount?: string | number;
+    repayment_id?: string;
+    paid_at?: Date;
+    payment_method?: string;
     due_date?: Date | string;
     remaining_due?: string | number;
 }
@@ -40,7 +44,7 @@ interface EmailMessage {
 const maxAttempts = 8;
 const batchSize = 10;
 const workerIntervalMs = 60_000;
-const reminderTimeZone = "Asia/Kolkata";
+const notificationTimeZone = "Asia/Kolkata";
 
 function escapeHtml(value: string): string {
     return value.replace(/[&<>"']/g, (character) => ({
@@ -68,7 +72,7 @@ function formatDate(value: Date | string | undefined): string {
             day: "numeric",
             month: "long",
             year: "numeric",
-            timeZone: reminderTimeZone,
+            timeZone: notificationTimeZone,
         }).format(date);
 }
 
@@ -95,6 +99,28 @@ function buildEmailMessage(
                 `Loan amount: ${formatAmount(data.amount)}.`,
             );
             break;
+        case "repayment_received": {
+            if (!data.repayment_id || !data.account_number || !data.paid_at ||
+                !data.payment_method || !Number.isFinite(Number(data.amount))) {
+                throw new Error("Incomplete repayment receipt");
+            }
+            const paidAt = new Intl.DateTimeFormat("en-IN", {
+                dateStyle: "medium",
+                timeStyle: "short",
+                timeZone: notificationTimeZone,
+            }).format(data.paid_at);
+            subject = "Payment received | AM Door To Door Micro Foundation";
+            details.push(
+                "Thank you. We have recorded your loan repayment.",
+                `Amount received: ${formatAmount(data.amount)}`,
+                `Loan account: ${data.account_number}`,
+                `Payment date: ${paidAt} IST`,
+                `Payment method: ${data.payment_method}`,
+                `Receipt ID: ${data.repayment_id}`,
+                "Please keep this receipt for your records. If any details are incorrect, contact your branch.",
+            );
+            break;
+        }
         case "payment_due_reminder":
             subject = `Installment due ${formatDate(data.due_date)}`;
             details.push(
@@ -104,10 +130,13 @@ function buildEmailMessage(
             break;
     }
 
-    const text = [`Hello ${name},`, "", ...details, "", "Regards,", "Door To Door Micro Finance"].join("\n");
+    const signature = type === "repayment_received"
+        ? "AM Door To Door Micro Foundation"
+        : "Door To Door Micro Finance";
+    const text = [`Hello ${name},`, "", ...details, "", "Regards,", signature].join("\n");
     const html = `<p>Hello ${escapeHtml(name)},</p>${details
         .map((detail) => `<p>${escapeHtml(detail)}</p>`)
-        .join("")}<p>Regards,<br>Door To Door Micro Finance</p>`;
+        .join("")}<p>Regards,<br>${signature}</p>`;
     return { subject, text, html };
 }
 
@@ -167,6 +196,25 @@ export function enqueueLoanDisbursed(
     return enqueueEmail(client, memberId, "loan_disbursed", accountId, `account:${accountId}`);
 }
 
+// Use the posted repayment as the source of both the receipt and its recipient.
+export async function enqueueRepaymentReceived(
+    client: PoolClient,
+    repaymentId: string,
+): Promise<void> {
+    await client.query(
+        `INSERT INTO email_notification_outbox
+         (recipient_user_id, notification_type, reference_id, event_key)
+         SELECT application.member_id, 'repayment_received', repayment.id,
+                'repayment:' || repayment.id::text
+         FROM personal_loan_repayments repayment
+         JOIN personal_loan_accounts account ON account.id = repayment.account_id
+         JOIN personal_loan_applications application ON application.id = account.application_id
+         WHERE repayment.id = $1
+         ON CONFLICT (notification_type, event_key) DO NOTHING`,
+        [repaymentId],
+    );
+}
+
 async function enqueueDueRepaymentReminders(): Promise<void> {
     await pool.query(
         `INSERT INTO email_notification_outbox
@@ -184,7 +232,7 @@ async function enqueueDueRepaymentReminders(): Promise<void> {
            AND installment.paid_amount < installment.amount
            AND (NOW() AT TIME ZONE $1)::time >= TIME '09:00'
          ON CONFLICT (notification_type, event_key) DO NOTHING`,
-        [reminderTimeZone],
+        [notificationTimeZone],
     );
 }
 
@@ -196,6 +244,24 @@ function getEmailDataQuery(type: EmailNotificationType): string {
                 FROM email_notification_outbox outbox
                 JOIN personal_loan_applications application
                   ON application.id = outbox.reference_id
+                 AND application.member_id = outbox.recipient_user_id
+                LEFT JOIN member_personal_information personal
+                  ON personal.user_id = outbox.recipient_user_id
+                WHERE outbox.id = $1`;
+    }
+    if (type === "repayment_received") {
+        return `SELECT personal.contact_email AS email,
+                       application.applicant_name AS name,
+                       account.account_number,
+                       repayment.id AS repayment_id,
+                       repayment.amount,
+                       repayment.created_at AS paid_at,
+                       repayment.payment_method
+                FROM email_notification_outbox outbox
+                JOIN personal_loan_repayments repayment ON repayment.id = outbox.reference_id
+                JOIN personal_loan_accounts account ON account.id = repayment.account_id
+                JOIN personal_loan_applications application
+                  ON application.id = account.application_id
                  AND application.member_id = outbox.recipient_user_id
                 LEFT JOIN member_personal_information personal
                   ON personal.user_id = outbox.recipient_user_id
@@ -341,7 +407,9 @@ async function processNotification(
             from: config.from,
             to: data.email!.trim(),
             ...message,
-        });
+        }, outbox.notification_type === "repayment_received"
+            ? { idempotencyKey: `repayment/${outbox.reference_id}` }
+            : undefined);
         if (result.error) {
             throw Object.assign(new Error(result.error.message), {
                 code: result.error.name,
