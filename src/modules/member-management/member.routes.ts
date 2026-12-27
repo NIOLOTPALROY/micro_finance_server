@@ -224,7 +224,7 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             schema: {
                 summary: "Register a member",
                 description:
-                    "Creates a member account and stores each registration section separately.",
+                    "Registers an active member by default. Older clients sending draft also use direct registration.",
                 tags: ["Member management"],
                 body: createMemberBodySchema,
             },
