@@ -17,30 +17,14 @@ export const REGISTRATION_STATUSES = [
   "draft",
   "submitted",
   "under_review",
-  "kyc_pending",
   "approved",
   "rejected",
   "inactive",
 ] as const;
 
-export const KYC_STATUSES = [
-  "pending",
-  "verified",
-  "rejected",
-  "expired",
-] as const;
-
-export const KYC_APPROVAL_STATUSES = [
-  "pending",
-  "approved",
-  "rejected",
-] as const;
-
 export type MemberGender = (typeof MEMBER_GENDERS)[number];
 export type MaritalStatus = (typeof MARITAL_STATUSES)[number];
 export type RegistrationStatus = (typeof REGISTRATION_STATUSES)[number];
-export type KycStatus = (typeof KYC_STATUSES)[number];
-export type KycApprovalStatus = (typeof KYC_APPROVAL_STATUSES)[number];
 
 export interface MemberPersonalInformation {
   first_name: string;
@@ -67,19 +51,18 @@ export interface MemberAddressInformation {
   present_address?: string | null;
 }
 
-export interface MemberKycInformation {
+export interface MemberDocuments {
   identity_proof_type?: string | null;
   identity_proof_number?: string | null;
   pan?: string | null;
   id_proof_reference?: string | null;
   kyc_document_references?: string[];
-  kyc_status?: KycStatus;
 }
 
 export type CreateMemberInput = MemberPersonalInformation &
   MemberRegistrationDetails &
   MemberAddressInformation &
-  MemberKycInformation & {
+  MemberDocuments & {
     email: string;
     initial_password: string;
   };
@@ -108,9 +91,6 @@ export interface Member extends Omit<
   registered_by_employee_number: string | null;
   created_at: Date;
   updated_at: Date;
-  kyc_verified_by: string | null;
-  kyc_verified_at: Date | null;
-  kyc_approval_status: KycApprovalStatus;
   reviewed_by: string | null;
   approved_by: string | null;
   reviewed_at: Date | null;

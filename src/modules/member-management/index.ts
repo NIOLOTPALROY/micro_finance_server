@@ -11,13 +11,11 @@ export { memberRoutes } from "./member.routes";
 export { MemberRepository } from "./member.repository";
 export type {
     CreateMemberInput,
-    KycApprovalStatus,
-    KycStatus,
     MaritalStatus,
     Member,
     MemberAddressInformation,
     MemberGender,
-    MemberKycInformation,
+    MemberDocuments,
     MemberPersonalInformation,
     MemberRegistrationDetails,
     RegistrationStatus,

@@ -70,7 +70,7 @@ export async function memberRoutes(app: FastifyInstance): Promise<void> {
             schema: {
                 summary: "Get the signed-in member's portal dashboard",
                 description:
-                    "Returns only the authenticated member's own profile summary, loan applications, accounts, installments, and repayment history. Sensitive KYC, bank, and private file data are excluded.",
+                    "Returns only the authenticated member's own profile summary, loan applications, accounts, installments, and repayment history. Sensitive identity, bank, and private file data are excluded.",
                 tags: ["Member portal"],
                 security: [{ sessionCookie: [] }],
             },

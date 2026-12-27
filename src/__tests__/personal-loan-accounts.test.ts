@@ -27,7 +27,7 @@ const encryptedApplication = () => {
       purpose: "Education",
       applicationDate: "2025-01-15",
       assignedEmployee: "Unassigned",
-      member: { registrationDate: "2024-01-01", kycStatus: "Verified", address: "Test address" },
+      member: { registrationDate: "2024-01-01", address: "Test address" },
       loan: { product: "Micro Personal Loan", duration: 1, durationUnit: "Months", remarks: "" },
       interest: {
         method: "Flat",

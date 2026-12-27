@@ -122,12 +122,11 @@ export class AuthUserRepository {
                 b.name AS branch_name, p.mobile_number, p.alternate_mobile_number,
                 p.contact_email AS email, p.date_of_birth::text AS date_of_birth,
                 p.gender, p.father_or_husband_name, p.marital_status,
-                a.present_address, k.kyc_status, agent.name AS registered_by
+                a.present_address, agent.name AS registered_by
          FROM users u
          JOIN member_personal_information p ON p.user_id = u.id
          LEFT JOIN branches b ON b.id = u.branch_id
          LEFT JOIN member_addresses a ON a.user_id = u.id
-         LEFT JOIN member_kyc k ON k.user_id = u.id
          LEFT JOIN users agent ON agent.id = u.registered_by_employee_id AND agent.role = 'employee'
          WHERE u.id = $1 AND u.role = 'member' AND u.member_number IS NOT NULL
            AND COALESCE(u.member_status, u.registration_status, '') <> 'inactive'`;
