@@ -6,7 +6,6 @@ export interface LoanGroupMemberView {
   name: string;
   memberSince: string;
   savingsBalance: number | null;
-  kycStatus: "Verified" | "Pending";
   isLeader: boolean;
   isTreasurer: boolean;
 }
@@ -302,6 +301,19 @@ function buildSchedule(
   return schedule;
 }
 
+// Old drafts and older clients may still include member verification labels.
+function applicationSnapshot(value: unknown): Record<string, unknown> {
+  const data = asRecord(value);
+  const group = asRecord(data.group);
+  if (!Array.isArray(group.members)) return data;
+  const members = group.members.map((entry) => {
+    const member = { ...asRecord(entry) };
+    delete member.kycStatus;
+    return member;
+  });
+  return { ...data, group: { ...group, members } };
+}
+
 export class GroupLoanRepository {
   static async createApplication(input: {
     groupId: string;
@@ -414,7 +426,7 @@ export class GroupLoanRepository {
                 group_row.status, branch.name AS branch_name
          FROM loan_groups group_row
          JOIN branches branch ON branch.id = group_row.branch_id
-         WHERE group_row.id = $1 OR group_row.group_number = $1
+         WHERE group_row.id::text = $1 OR group_row.group_number = $1
          FOR UPDATE OF group_row`,
         [input.groupId],
       );
@@ -426,23 +438,19 @@ export class GroupLoanRepository {
 
       const members = await client.query<{
         id: string;
-        kyc_status: string | null;
       }>(
-        `SELECT member.id, kyc.kyc_status
+        `SELECT member.id
          FROM loan_group_members group_member
          JOIN users member ON member.id = group_member.member_id
-         LEFT JOIN member_kyc kyc ON kyc.user_id = member.id
          WHERE group_member.group_id = $1
            AND member.id = ANY($2::uuid[])
            AND member.role = 'member'
+           AND COALESCE(member.member_status, member.registration_status, '') <> 'inactive'
          FOR UPDATE OF member`,
         [groupRow.id, memberIds],
       );
       if (members.rows.length !== memberIds.length) {
-        throw new GroupLoanError("One or more participants no longer belong to this group.", 409);
-      }
-      if (members.rows.some((member) => member.kyc_status?.toLowerCase() !== "verified")) {
-        throw new GroupLoanError("All participating members must have verified KYC.", 400);
+        throw new GroupLoanError("One or more participants are inactive or no longer belong to this group.", 409);
       }
       if (typeof groupData.id === "string"
         && groupData.id !== groupRow.id
@@ -496,7 +504,7 @@ export class GroupLoanRepository {
             input.purpose,
             input.applicationDate,
             input.assignedEmployee,
-            JSON.stringify(input.applicationData),
+            JSON.stringify(applicationSnapshot(input.applicationData)),
             input.status === "Pending Verification" ? now : null,
             existingApplicationNumber,
             input.actorId,
@@ -529,7 +537,7 @@ export class GroupLoanRepository {
           input.purpose,
           input.applicationDate,
           input.assignedEmployee,
-          JSON.stringify(input.applicationData),
+          JSON.stringify(applicationSnapshot(input.applicationData)),
           input.status === "Pending Verification" ? now : null,
           input.actorId,
         ],
@@ -561,7 +569,7 @@ export class GroupLoanRepository {
       );
       await client.query("COMMIT");
       return {
-        ...saved.application_data,
+        ...applicationSnapshot(saved.application_data),
         id: saved.application_number,
         applicationNumber: saved.application_number,
         loanType: "Group",
@@ -636,7 +644,7 @@ export class GroupLoanRepository {
        ORDER BY application.created_at DESC`,
     );
     return result.rows.map((row: any) => ({
-      ...(row.application_data as object),
+      ...applicationSnapshot(row.application_data),
       id: row.application_number,
       applicationNumber: row.application_number,
       loanType: "Group",
@@ -705,7 +713,7 @@ export class GroupLoanRepository {
     const row = result.rows[0] as any;
     if (!row) return null;
     return {
-      ...row.application_data,
+      ...applicationSnapshot(row.application_data),
       id: row.application_number,
       applicationNumber: row.application_number,
       loanType: "Group",
@@ -976,18 +984,18 @@ export class GroupLoanRepository {
         || [...allocations.values()].some((amount) => amount <= 0)) {
         throw new GroupLoanError("Approved member allocations must match the principal exactly.", 400);
       }
-      const verifiedMembers = await client.query<{ id: string; kyc_status: string | null }>(
-        `SELECT member.id, kyc.kyc_status
+      const participants = await client.query<{ id: string }>(
+        `SELECT member.id
          FROM loan_group_members group_member
          JOIN users member ON member.id = group_member.member_id
-         LEFT JOIN member_kyc kyc ON kyc.user_id = member.id
          WHERE group_member.group_id = $1 AND member.id = ANY($2::uuid[])
+           AND member.role = 'member'
+           AND COALESCE(member.member_status, member.registration_status, '') <> 'inactive'
          FOR UPDATE OF member`,
         [application.group_id, participantIds],
       );
-      if (verifiedMembers.rows.length !== participantIds.length
-        || verifiedMembers.rows.some((member) => member.kyc_status?.toLowerCase() !== "verified")) {
-        throw new GroupLoanError("Participants must remain group members with verified KYC before disbursement.", 409);
+      if (participants.rows.length !== participantIds.length) {
+        throw new GroupLoanError("Participants must remain active members of this group before disbursement.", 409);
       }
       const collectorName = await actorName(client, actorId);
       const accountData = {
@@ -1118,21 +1126,17 @@ export class GroupLoanRepository {
     name: string;
     memberNumber: string;
     mobileNumber: string;
-    kycStatus: "Verified" | "Pending";
   }>> {
     const result = await pool.query<{
       id: string;
       name: string;
       member_number: string;
       mobile_number: string;
-      kyc_status: string | null;
     }>(
       `SELECT u.id, u.name, u.member_number,
-              COALESCE(p.mobile_number, '') AS mobile_number,
-              kyc.kyc_status
+              COALESCE(p.mobile_number, '') AS mobile_number
        FROM users u
        LEFT JOIN member_personal_information p ON p.user_id = u.id
-       LEFT JOIN member_kyc kyc ON kyc.user_id = u.id
        WHERE u.role = 'member'
          AND u.member_number IS NOT NULL
          AND COALESCE(u.member_status, u.registration_status, '') <> 'inactive'
@@ -1143,7 +1147,6 @@ export class GroupLoanRepository {
       name: row.name,
       memberNumber: row.member_number,
       mobileNumber: row.mobile_number,
-      kycStatus: row.kyc_status === "verified" ? "Verified" : "Pending",
     }));
   }
 
@@ -1180,11 +1183,9 @@ export class GroupLoanRepository {
         id: string;
         name: string;
         created_at: Date;
-        kyc_status: string | null;
       }>(
-        `SELECT u.id, u.name, u.created_at, kyc.kyc_status
+        `SELECT u.id, u.name, u.created_at
          FROM users u
-         LEFT JOIN member_kyc kyc ON kyc.user_id = u.id
          WHERE u.id = ANY($1::uuid[])
            AND u.role = 'member'
            AND COALESCE(u.member_status, u.registration_status, '') <> 'inactive'
@@ -1194,9 +1195,6 @@ export class GroupLoanRepository {
       if (members.rows.length !== uniqueIds.length) {
         throw new GroupLoanError("One or more selected members are not eligible.", 400);
       }
-      const status = members.rows.every((member) =>
-        member.kyc_status?.toLowerCase() === "verified"
-      ) ? "Eligible" : "Review required";
       const leaderId = input.leaderMemberId && uniqueIds.includes(input.leaderMemberId)
         ? input.leaderMemberId
         : uniqueIds[0]!;
@@ -1231,7 +1229,7 @@ export class GroupLoanRepository {
           input.branchId,
           input.meetingDay,
           input.formedOn,
-          status,
+          "Eligible",
           input.actorId,
           input.center?.trim() || null,
           input.meetingTime?.trim() || null,
@@ -1264,7 +1262,6 @@ export class GroupLoanRepository {
           name: member.name,
           memberSince: member.created_at.toISOString().slice(0, 10),
           savingsBalance: null,
-          kycStatus: member.kyc_status?.toLowerCase() === "verified" ? "Verified" : "Pending",
           isLeader: member.id === leaderId,
           isTreasurer: member.id === input.treasurerMemberId,
         })),
@@ -1302,7 +1299,6 @@ export class GroupLoanRepository {
       member_id: string;
       member_name: string;
       member_created_at: Date;
-      kyc_status: string | null;
       is_leader: boolean;
       is_treasurer: boolean;
     }>(
@@ -1314,12 +1310,11 @@ export class GroupLoanRepository {
               group_row.assigned_agent_name,
               member.id AS member_id, member.name AS member_name,
               member.created_at AS member_created_at,
-              kyc.kyc_status, group_member.is_leader, group_member.is_treasurer
+              group_member.is_leader, group_member.is_treasurer
        FROM loan_groups group_row
        JOIN branches branch ON branch.id = group_row.branch_id
        LEFT JOIN loan_group_members group_member ON group_member.group_id = group_row.id
        LEFT JOIN users member ON member.id = group_member.member_id
-       LEFT JOIN member_kyc kyc ON kyc.user_id = member.id
        WHERE group_row.status <> 'Inactive'
        ORDER BY group_row.created_at DESC, member.name`,
     );
@@ -1351,7 +1346,6 @@ export class GroupLoanRepository {
           name: row.member_name,
           memberSince: row.member_created_at.toISOString().slice(0, 10),
           savingsBalance: null,
-          kycStatus: row.kyc_status?.toLowerCase() === "verified" ? "Verified" : "Pending",
           isLeader: row.is_leader,
           isTreasurer: row.is_treasurer,
         });

@@ -47,7 +47,7 @@ function mockUpdateClient(status: "Draft" | "Pending Verification") {
         rowCount: 1,
       })
       .mockResolvedValueOnce({
-        rows: memberIds.map((id) => ({ id, kyc_status: "Verified" })),
+        rows: memberIds.map((id) => ({ id })),
         rowCount: memberIds.length,
       })
       .mockResolvedValueOnce({ rows: [{ name: "Admin" }], rowCount: 1 })
@@ -60,7 +60,13 @@ function mockUpdateClient(status: "Draft" | "Pending Verification") {
           purpose: "Small business",
           application_date: "2025-01-15",
           assigned_employee: "Admin",
-          application_data: applicationData,
+          application_data: {
+            ...applicationData,
+            group: {
+              ...applicationData.group,
+              members: memberIds.map((id) => ({ id, kycStatus: "Pending" })),
+            },
+          },
           submitted_at: status === "Draft" ? null : new Date("2025-01-16T00:00:00.000Z"),
         }],
         rowCount: 1,
@@ -99,7 +105,7 @@ describe("group loan application editing", () => {
   });
 
   it.each(["Draft", "Pending Verification"] as const)(
-    "updates a creator-owned draft as %s after revalidating its group, members, KYC, and allocations",
+    "updates a creator-owned draft as %s after revalidating its group, members, and allocations",
     async (status) => {
       const client = mockUpdateClient(status);
       const connect = vi.spyOn(pool, "connect").mockResolvedValue(client as never);
@@ -126,12 +132,13 @@ describe("group loan application editing", () => {
           requestedAmount: 1000,
           activity: [{ action: status === "Draft" ? "Draft updated" : "Application submitted" }],
         });
+        expect(saved.group).toEqual(applicationData.group);
         expect(client.query).toHaveBeenCalledWith(
           expect.stringContaining("AND status = 'Draft'"),
           expect.arrayContaining([applicationNumber, actorId]),
         );
         expect(client.query).toHaveBeenCalledWith(
-          expect.stringContaining("LEFT JOIN member_kyc"),
+          expect.stringContaining("FROM loan_group_members group_member"),
           [expect.anything(), memberIds],
         );
         expect(client.query).toHaveBeenLastCalledWith("COMMIT");

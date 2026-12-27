@@ -22,7 +22,6 @@ export interface PersonalLoanApplicationDraft {
   assignedEmployee: string;
   member: {
     registrationDate: string;
-    kycStatus: string;
     existingActiveLoans?: number;
     address: string;
   };

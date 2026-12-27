@@ -448,8 +448,7 @@ describe("Member management personal information", () => {
                 identity_proof_type: "aadhaar",
                 identity_proof_number: "ID-12345678",
                 pan: "ABCDE1234F",
-                kyc_document_references: ["documents/kyc/front.jpg"],
-                kyc_status: "pending",
+                kyc_document_references: ["documents/member/front.jpg"],
             });
 
         expect(response.status).toBe(400);

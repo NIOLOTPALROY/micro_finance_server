@@ -50,10 +50,9 @@ const applicationSchema = {
         member: {
             type: "object",
             additionalProperties: false,
-            required: ["registrationDate", "kycStatus", "address"],
+            required: ["registrationDate", "address"],
             properties: {
                 registrationDate: { type: "string", maxLength: 30 },
-                kycStatus: { type: "string", maxLength: 100 },
                 existingActiveLoans: { type: "integer", minimum: 0 },
                 address: { type: "string", maxLength: 2000 },
             },
@@ -208,10 +207,9 @@ const personalLoanApplicationResponseSchema = {
         assignedEmployee: { type: "string" },
         member: {
             type: "object",
-            required: ["registrationDate", "kycStatus", "address"],
+            required: ["registrationDate", "address"],
             properties: {
                 registrationDate: { type: "string" },
-                kycStatus: { type: "string" },
                 existingActiveLoans: { type: "integer", minimum: 0 },
                 address: { type: "string" },
             },
@@ -925,7 +923,7 @@ export async function personalLoanApplicationRoutes(
                 tags: ["Personal loan applications"],
                 summary: "Create a personal loan application",
                 description:
-                    "Creates a draft or submits an application for verification. The selected member's current identity, contact, branch, registration, and KYC data are loaded by the server; application details are encrypted at rest.",
+                    "Creates a draft or submits an application for verification. The selected member's current identity, contact, branch, registration, and address data are loaded by the server; application details are encrypted at rest.",
                 body: bodySchema,
                 response: {
                     201: applicationItemResponseSchema,

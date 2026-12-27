@@ -217,11 +217,11 @@ function mapAccount(row: RDAccountRow, nominee?: {
     id: row.account_number,
     member: {
       id: row.member_id,
+      memberNumber: row.member_number,
       name: row.member_name,
       mobile: row.member_mobile ?? "",
       branch: row.branch_name,
       groupName: "",
-      kycStatus: "Verified",
     },
     nomineeName: nominee?.nominee_name ?? "",
     nomineeRelationship: nominee?.nominee_relationship ?? "",
@@ -288,28 +288,24 @@ function validateCreateInput(input: RDCreateInput): void {
 export class TermDepositRepository {
   static async listMembers(search = ""): Promise<Array<{
     id: string;
+    memberNumber: string;
     name: string;
     mobile: string;
     branch: string;
     groupName: string;
-    kycStatus: "Verified" | "Pending";
   }>> {
     const result = await pool.query<{
       id: string;
+      member_number: string;
       name: string;
       mobile: string | null;
       branch_name: string;
-      group_name: string | null;
-      kyc_status: string | null;
     }>(
-      `SELECT u.id, u.name, personal.mobile_number AS mobile,
-              COALESCE(branch.name, '') AS branch_name,
-              NULL::text AS group_name,
-              kyc.kyc_status
+      `SELECT u.id, u.member_number, u.name, personal.mobile_number AS mobile,
+              COALESCE(branch.name, '') AS branch_name
        FROM users u
        LEFT JOIN member_personal_information personal ON personal.user_id = u.id
        LEFT JOIN branches branch ON branch.id = u.branch_id
-       LEFT JOIN member_kyc kyc ON kyc.user_id = u.id
        WHERE u.role = 'member'
          AND u.member_number IS NOT NULL
          AND COALESCE(u.member_status, u.registration_status, '') <> 'inactive'
@@ -324,11 +320,11 @@ export class TermDepositRepository {
     );
     return result.rows.map((row) => ({
       id: row.id,
+      memberNumber: row.member_number,
       name: row.name,
       mobile: row.mobile ?? "",
       branch: row.branch_name,
-      groupName: row.group_name ?? "",
-      kycStatus: row.kyc_status?.toLowerCase() === "verified" ? "Verified" : "Pending",
+      groupName: "",
     }));
   }
 
@@ -361,11 +357,9 @@ export class TermDepositRepository {
       const member = await client.query<{
         id: string;
         branch_id: string;
-        kyc_status: string | null;
       }>(
-        `SELECT u.id, u.branch_id, kyc.kyc_status
+        `SELECT u.id, u.branch_id
          FROM users u
-         LEFT JOIN member_kyc kyc ON kyc.user_id = u.id
          WHERE u.id = $1 AND u.role = 'member' AND u.member_number IS NOT NULL
            AND COALESCE(u.member_status, u.registration_status, '') <> 'inactive'
          FOR UPDATE OF u`,
@@ -373,9 +367,6 @@ export class TermDepositRepository {
       );
       const memberRow = member.rows[0];
       if (!memberRow) throw new RDRepositoryError("Member not found or inactive.", 404);
-      if (memberRow.kyc_status?.toLowerCase() !== "verified") {
-        throw new RDRepositoryError("Only KYC-verified members can open an RD account.", 400);
-      }
 
       let collectorName: string | null = null;
       if (input.collectedById) {

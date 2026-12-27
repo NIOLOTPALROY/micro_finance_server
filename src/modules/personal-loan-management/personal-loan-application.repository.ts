@@ -132,7 +132,6 @@ interface MemberApplicationSnapshot {
   mobile_number: string;
   registration_date: string | null;
   branch_name: string;
-  kyc_status: string | null;
   present_address: string | null;
 }
 
@@ -203,7 +202,10 @@ export function decryptApplication(
     decipher.update(row.application_data_ciphertext),
     decipher.final(),
   ]).toString("utf8");
-  return JSON.parse(plaintext) as PersonalLoanApplicationDraft;
+  const application = JSON.parse(plaintext) as PersonalLoanApplicationDraft;
+  // Discard the retired field when loading previously encrypted drafts.
+  if (application.member) Reflect.deleteProperty(application.member, "kycStatus");
+  return application;
 }
 
 function createApplication(
@@ -257,9 +259,8 @@ function snapshotMember(
     mobileNumber: member.mobile_number,
     branch: member.branch_name,
     member: {
-      ...application.member,
+      existingActiveLoans: application.member.existingActiveLoans,
       registrationDate: member.registration_date ?? application.member.registrationDate,
-      kycStatus: member.kyc_status ?? application.member.kycStatus,
       address,
     },
   };
@@ -271,11 +272,10 @@ async function findMemberSnapshot(
   const result = await pool.query<MemberApplicationSnapshot>(
     `SELECT m.id, m.member_number, p.first_name, p.last_name,
             p.mobile_number, m.registration_date, b.name AS branch_name,
-            k.kyc_status, a.present_address
+            a.present_address
      FROM users AS m
      JOIN branches AS b ON b.id = m.branch_id
      JOIN member_personal_information AS p ON p.user_id = m.id
-     LEFT JOIN member_kyc AS k ON k.user_id = m.id
      LEFT JOIN member_addresses AS a ON a.user_id = m.id
      WHERE m.id = $1 AND m.role = 'member' AND m.member_number IS NOT NULL`,
     [memberId],

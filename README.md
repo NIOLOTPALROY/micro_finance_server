@@ -21,9 +21,8 @@ The backend currently provides:
 - **Member assessment** groundwork for consent-gated credit bureau checks.
   The check API currently records an unavailable attempt; it does not retrieve
   or invent a score until a bureau provider/API is configured.
-- **Member registration** covering personal, address, family/financial, KYC,
-  nominee, bank, branch assignment, verification/consent, and internal review
-  information.
+- **Member registration** covering personal details, address, optional documents,
+  branch assignment and internal review.
 - **Private member file storage** for photographs and supporting documents in
   separate S3 prefixes, using short-lived signed upload and download URLs.
 - **Health checks** that report API and PostgreSQL connectivity.
@@ -44,14 +43,13 @@ unsupported values. Group-loan principal, repayment, installment, collection,
 branch, assigned-agent, and outstanding values are reported only from their
 persisted group-loan tables.
 
-The registration form is separate from loan applications. Loan accounts,
-repayments, and collections are not implemented yet. The `users` table is the
-identity table for every role, including `member`; member personal information,
-address, family/financial, KYC, nominee, bank, and other registration sections
-are stored in their own related tables rather than on the account row or in a
-separate `members` table. Staff provide a required initial password when
-registering a member and hand it to them securely; the password is never
-included in email.
+The `users` table stores account identity for every role, including members.
+Related tables hold member details, addresses and optional documents.
+Existing clients can still use `kyc_document_references` for private files.
+There is no member verification step for registration, RD accounts or loans.
+Loan application review, approval and disbursement permissions still apply.
+Staff provide an initial password directly to the member at registration.
+The system never includes the password in email.
 Member records are assigned to the active default branch named
 **Microfinance**, or to another active branch selected during registration.
 
@@ -475,6 +473,14 @@ forward.
 outbox and removes legacy WhatsApp notification and member OTP storage.
 41. `041_simplify_member_registration.sql` — removes member registration fields
 and tables no longer used by the current form.
+42. `042_repayment_receipt_emails.sql` — enables repayment receipt emails.
+43. `043_retire_member_kyc.sql` — stops assigning verification states to new
+document records. Existing files and historical decisions are preserved.
+Pending member registrations move to general review. Groups in review with
+at least one missing or unverified member record become eligible to apply.
+Rollback restores the old column defaults and leaves member and group
+status changes in place.
+
 Migration 041 permanently drops the removed relational member data. Its down
 migration recreates empty tables and columns; it cannot restore deleted values.
 Legacy keys in encrypted `member_sensitive_data` blobs are not rewritten by the

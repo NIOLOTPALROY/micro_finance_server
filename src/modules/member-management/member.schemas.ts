@@ -1,5 +1,4 @@
 import {
-  KYC_STATUSES,
   MARITAL_STATUSES,
   MEMBER_GENDERS,
   REGISTRATION_STATUSES,
@@ -89,13 +88,12 @@ export const memberProperties = {
     maxItems: 50,
     items: { type: "string", maxLength: 512 },
   },
-  kyc_status: { type: "string", enum: KYC_STATUSES },
 } as const;
 
 export const createMemberBodySchema = {
   type: "object",
   description:
-    "Member registration details matching the registration form. Personal information, address, and KYC documents are stored separately.",
+    "Member registration details matching the registration form. Personal information, address, and optional member documents are stored separately.",
   additionalProperties: false,
   required: [
     "first_name",

@@ -28,7 +28,6 @@ const draft: PersonalLoanApplicationDraft = {
   assignedEmployee: "Unassigned",
   member: {
     registrationDate: "2024-01-01",
-    kycStatus: "Verified",
     address: "Test address",
   },
   loan: {
@@ -683,7 +682,6 @@ describe("Personal loan application API", () => {
       member: {
         ...draft.member,
         registrationDate: "2024-01-01",
-        kycStatus: "Verified",
         address: "Test address",
       },
     };
@@ -738,7 +736,6 @@ describe("Personal loan application API", () => {
           mobile_number: draft.mobileNumber,
           registration_date: "2024-01-01",
           branch_name: draft.branch,
-          kyc_status: "Verified",
           present_address: "Test address",
           village_town: null,
           district: null,

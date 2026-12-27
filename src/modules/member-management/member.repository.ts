@@ -21,7 +21,7 @@ import type {
 type MemberSection =
   | "personal"
   | "address"
-  | "kyc"
+  | "documents"
   | "approval";
 
 interface MemberSectionDefinition {
@@ -37,7 +37,7 @@ interface MemberDatabaseRow extends QueryResultRow {
   registered_by_employee_number: string | null;
   personal_data: Record<string, unknown> | null;
   address_data: Record<string, unknown> | null;
-  kyc_data: Record<string, unknown> | null;
+  document_data: Record<string, unknown> | null;
   approval_data: Record<string, unknown> | null;
   nonce: Buffer | null;
   ciphertext: Buffer | null;
@@ -79,13 +79,12 @@ const sections: Record<MemberSection, MemberSectionDefinition> = {
     table: "member_addresses",
     columns: [["present_address", "present_address"]],
   },
-  kyc: {
+  documents: {
     table: "member_kyc",
     columns: [
       ["identity_proof_type", "identity_proof_type"],
       ["id_proof_reference", "id_proof_reference"],
       ["kyc_document_references", "kyc_document_references"],
-      ["kyc_status", "kyc_status"],
     ],
   },
   approval: {
@@ -216,7 +215,7 @@ async function toMember(row: MemberDatabaseRow): Promise<Member> {
   const {
     personal_data,
     address_data,
-    kyc_data,
+    document_data,
     approval_data,
     nonce,
     ciphertext,
@@ -235,7 +234,7 @@ async function toMember(row: MemberDatabaseRow): Promise<Member> {
     ...personalInformation,
     email: typeof contact_email === "string" ? contact_email : null,
     ...address_data,
-    ...kyc_data,
+    ...document_data,
     ...approval_data,
     identity_proof_number_masked: maskSensitiveValue(
       sensitive.identity_proof_number,
@@ -258,7 +257,11 @@ async function selectMember(
             agent_profile.employee_number AS registered_by_employee_number,
             to_jsonb(p) - 'user_id' AS personal_data,
             to_jsonb(a) - 'user_id' AS address_data,
-            to_jsonb(k) - 'user_id' AS kyc_data,
+            jsonb_build_object(
+              'identity_proof_type', k.identity_proof_type,
+              'id_proof_reference', k.id_proof_reference,
+              'kyc_document_references', COALESCE(k.kyc_document_references, '[]'::jsonb)
+            ) AS document_data,
             to_jsonb(ap) - 'user_id' AS approval_data,
             s.nonce, s.ciphertext, s.auth_tag
      FROM users AS m
@@ -358,14 +361,6 @@ function sectionMetadata(
 ): SectionMetadata {
   const metadata: SectionMetadata = { values: {}, now: [] };
   const read = (key: keyof CreateMemberInput) => inputValue(input, key);
-
-  if (
-    section === "kyc" &&
-    read("kyc_status") === "verified"
-  ) {
-    metadata.values.kyc_verified_by = actorId;
-    metadata.now.push("kyc_verified_at");
-  }
 
   if (section === "approval") {
     const status = read("registration_status") ?? read("member_status");
