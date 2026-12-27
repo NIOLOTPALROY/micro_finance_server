@@ -480,6 +480,10 @@ Pending member registrations move to general review. Groups in review with
 at least one missing or unverified member record become eligible to apply.
 Rollback restores the old column defaults and leaves member and group
 status changes in place.
+44. `044_direct_member_activation.sql` — apply before deploying the API.
+New registrations start active, including requests from older clients that
+send draft. Existing numbered members with personal details and both statuses
+set to draft become active. Rollback maps active statuses back to draft.
 
 Migration 041 permanently drops the removed relational member data. Its down
 migration recreates empty tables and columns; it cannot restore deleted values.

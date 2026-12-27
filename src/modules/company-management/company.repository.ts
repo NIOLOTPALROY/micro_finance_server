@@ -141,7 +141,7 @@ export class CompanyRepository {
            (SELECT COUNT(*) FROM company_directors WHERE is_active = TRUE)::int AS active_directors,
            (SELECT COUNT(*) FROM personal_loan_accounts)::text AS loans_disbursed,
            (SELECT COUNT(*) FROM users
-            WHERE role = 'member' AND member_status = 'approved')::text AS active_clients`,
+            WHERE role = 'member' AND member_status IN ('active', 'approved'))::text AS active_clients`,
       ),
       pool.query<{ month: string; total: string }>(
         `SELECT TO_CHAR(date_trunc('month', loan_date), 'Mon') AS month,

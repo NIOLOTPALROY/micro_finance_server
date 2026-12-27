@@ -481,6 +481,34 @@ describe("Member management personal information", () => {
         expect(response.status).toBe(400);
     });
 
+    it.each(["users_member_status_check", "users_registration_status_check"])(
+        "reports an outdated %s without exposing the failed row",
+        async (constraint) => {
+            const session = await request(app.server).post("/__tests__/admin-session").send();
+            const cookie = session.headers["set-cookie"];
+            const create = vi.spyOn(MemberRepository, "create").mockRejectedValueOnce(
+                Object.assign(new Error("status constraint failed"), {
+                    code: "23514", constraint, detail: "private-row-marker",
+                }),
+            );
+            try {
+                const response = await request(app.server)
+                    .post("/api/members")
+                    .set("Cookie", Array.isArray(cookie) ? (cookie[0] ?? "") : (cookie ?? ""))
+                    .send({
+                        first_name: "Test", last_name: "Member", father_or_husband_name: "Parent",
+                        date_of_birth: "1990-01-01", gender: "female", mobile_number: "9000000000",
+                        email: "test@example.org", initial_password: "test",
+                    });
+                expect(response.status).toBe(503);
+                expect(response.body.error).toContain("database update");
+                expect(response.text).not.toContain("private-row-marker");
+            } finally {
+                create.mockRestore();
+            }
+        },
+    );
+
     it.each(["abc", "123456789"])(
         "rejects member passwords outside the 4-8 character range",
         async (initial_password) => {

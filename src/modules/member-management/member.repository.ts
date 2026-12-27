@@ -250,6 +250,7 @@ async function selectMember(
   const result = await client.query<MemberDatabaseRow>(
     `SELECT m.id, m.created_by, m.updated_by, m.created_at, m.updated_at,
             m.member_number, m.registration_date, m.registration_status,
+            COALESCE(NULLIF(m.member_status, 'draft'), m.registration_status, 'draft') AS status,
             m.branch_id, m.member_status, b.name AS branch_name,
             m.registered_by_employee_id,
             NULLIF(CONCAT_WS(' ', agent_profile.first_name, agent_profile.last_name), '')
@@ -583,8 +584,13 @@ export class MemberRepository {
       if (input.registered_by_employee_id && !requestedAgent) {
         throw invalidRegistrationAgentError();
       }
+      // Older clients sent "draft" on every completed registration.
+      const registration = input.registration_status === "draft" ? undefined : input.registration_status;
+      const membership = input.member_status === "draft" ? undefined : input.member_status;
       const memberInput: CreateMemberInput = {
         ...input,
+        registration_status: registration ?? membership ?? "active",
+        member_status: membership ?? registration ?? "active",
         registered_by_employee_id: requestedAgent,
       };
       const columns = memberColumns.filter(
@@ -613,7 +619,7 @@ export class MemberRepository {
         client,
         names,
         values,
-        input,
+        memberInput,
         actorId,
       );
 
@@ -677,7 +683,7 @@ export class MemberRepository {
                 COALESCE(p.last_name, '') AS last_name,
                 COALESCE(p.mobile_number, '') AS mobile_number,
                 m.registration_date,
-                COALESCE(m.registration_status, m.member_status, 'draft') AS status,
+                COALESCE(NULLIF(m.member_status, 'draft'), m.registration_status, 'draft') AS status,
                 b.name AS branch_name,
                 NULLIF(CONCAT_WS(' ', agent_profile.first_name, agent_profile.last_name), '')
                   AS registered_by_employee_name,

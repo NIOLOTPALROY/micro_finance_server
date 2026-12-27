@@ -14,6 +14,7 @@ export const MARITAL_STATUSES = [
 ] as const;
 
 export const REGISTRATION_STATUSES = [
+  "active",
   "draft",
   "submitted",
   "under_review",
