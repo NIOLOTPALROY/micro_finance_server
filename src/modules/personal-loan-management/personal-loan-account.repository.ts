@@ -13,7 +13,7 @@ import type {
   PersonalLoanApplicationActivity,
   PersonalLoanDisbursementBody,
 } from "./personal-loan-application.types";
-import { enqueueLoanDisbursed } from "../email/email-notifications";
+import { enqueueLoanDisbursed, enqueueRepaymentReceived } from "../email/email-notifications";
 
 interface AccountRow extends QueryResultRow {
   id: string;
@@ -836,10 +836,11 @@ export class PersonalLoanAccountRepository {
       );
       const actorName = actorResult.rows[0]?.name;
       if (!actorName) throw new Error("The authenticated user could not be loaded");
-      await client.query(
+      const repayment = await client.query<{ id: string }>(
         `INSERT INTO personal_loan_repayments
            (account_id, amount, payment_method, reference, notes, received_by, received_by_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
         [
           account.id,
           (paymentCents / 100).toFixed(2),
@@ -865,6 +866,7 @@ export class PersonalLoanAccountRepository {
           ],
         );
       }
+      await enqueueRepaymentReceived(client, repayment.rows[0]!.id);
       await client.query("COMMIT");
       releaseClient();
       const detail = await findDetail(accountNumber);

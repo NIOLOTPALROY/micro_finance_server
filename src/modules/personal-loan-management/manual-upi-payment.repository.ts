@@ -1,4 +1,5 @@
 import type { QueryResultRow } from "pg";
+import { enqueueRepaymentReceived } from "../email/email-notifications";
 import { pool } from "../../shared/database/pool";
 import { allocateInstallmentPayment } from "./personal-loan-account.repository";
 
@@ -306,10 +307,11 @@ export class ManualUpiPaymentRepository {
         row.selected_installment_number ?? undefined,
       );
 
-      await client.query(
+      const repayment = await client.query<{ id: string }>(
         `INSERT INTO personal_loan_repayments
            (account_id, amount, payment_method, reference, notes, received_by, received_by_name)
-         VALUES ($1, $2, 'UPI', $3, 'Verified manual UPI payment claim', $4, $5)`,
+         VALUES ($1, $2, 'UPI', $3, 'Verified manual UPI payment claim', $4, $5)
+         RETURNING id`,
         [
           row.account_id,
           Number(row.amount).toFixed(2),
@@ -338,6 +340,7 @@ export class ManualUpiPaymentRepository {
          WHERE id = $1`,
         [claimId, reviewerId, reviewerName],
       );
+      await enqueueRepaymentReceived(client, repayment.rows[0]!.id);
       await client.query("COMMIT");
       const saved = await pool.query<ClaimRow>(
         `${claimSelect} WHERE claim.id = $1`,
