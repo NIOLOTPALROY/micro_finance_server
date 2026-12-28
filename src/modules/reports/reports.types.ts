@@ -4,7 +4,7 @@ export interface ReportQuery {
   branchId?: string;
   employeeId?: string;
   loanType?: "Personal" | "Group";
-  groupBy?: "daily" | "monthly";
+  groupBy?: "daily" | "monthly" | "collector";
   page?: number;
   limit?: 10 | 25 | 50;
   sortBy?: string;

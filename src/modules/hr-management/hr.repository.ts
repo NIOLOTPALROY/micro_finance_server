@@ -449,8 +449,9 @@ export class HrRepository {
     static async generateSalarySlips(
         month: string,
         actorId: ActorId,
-    ): Promise<SalarySlip[]> {
+    ): Promise<{ data: SalarySlip[]; generated_count: number }> {
         const startDate = monthStart(month);
+        let generatedCount = 0;
         const client = await pool.connect();
         try {
             await client.query("BEGIN");
@@ -481,7 +482,12 @@ export class HrRepository {
              AND a.attendance_date >= $1::date
              AND a.attendance_date < ($1::date + INTERVAL '1 month')
          ) att ON TRUE
-         WHERE s.effective_date <= $1::date
+         WHERE s.effective_date < ($1::date + INTERVAL '1 month')
+           AND NOT EXISTS (
+             SELECT 1 FROM hr_salary_slips existing
+             WHERE existing.employee_id = s.employee_id
+               AND existing.salary_month = $1::date
+           )
          ORDER BY s.employee_id, s.effective_date DESC, s.created_at DESC`,
                 [startDate],
             );
@@ -505,7 +511,7 @@ export class HrRepository {
                         { code: "HR_INVALID_PAYROLL" },
                     );
                 }
-                await client.query(
+                const inserted = await client.query(
                     `INSERT INTO hr_salary_slips (
              employee_id, salary_record_id, salary_month, basic_salary, allowances,
              deductions, gross_salary, net_salary, paid_days, created_by
@@ -525,6 +531,7 @@ export class HrRepository {
                         actorId,
                     ],
                 );
+                generatedCount += inserted.rowCount ?? 0;
             }
             await client.query("COMMIT");
         } catch (error) {
@@ -532,7 +539,7 @@ export class HrRepository {
         } finally {
             client.release();
         }
-        return this.listSalarySlips(month);
+        return { data: await this.listSalarySlips(month), generated_count: generatedCount };
     }
 
     static async updateSalarySlip(

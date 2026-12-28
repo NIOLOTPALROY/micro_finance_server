@@ -559,11 +559,18 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
       schema: {
         summary: "Generate monthly salary slips",
         description:
-          "Creates idempotent payroll snapshots for active employees with effective salary records. Attendance-based base pay is prorated using present, holiday, and weekly-off days.",
+          "Creates missing drafts for active employees using the latest salary effective by month end. Returns the full monthly register and the number of new slips. Existing slips are unchanged.",
         tags: ["HR workflows"],
         body: createSalarySlipsBodySchema,
         response: {
-          200: dataListResponseSchema(salarySlipResponseSchema),
+          200: {
+            type: "object",
+            required: ["data", "generated_count"],
+            properties: {
+              data: { type: "array", items: salarySlipResponseSchema },
+              generated_count: { type: "integer", minimum: 0 },
+            },
+          },
           400: hrErrorResponseSchema,
         },
       },
@@ -572,7 +579,7 @@ export async function hrWorkflowRoutes(app: FastifyInstance): Promise<void> {
       const actorId = actorIdOrReply(req.session.userId, reply);
       if (typeof actorId !== "string") return actorId;
       try {
-        return { data: await HrRepository.generateSalarySlips(req.body.month, actorId) };
+        return await HrRepository.generateSalarySlips(req.body.month, actorId);
       } catch (error) {
         return sendWriteError(error, reply);
       }

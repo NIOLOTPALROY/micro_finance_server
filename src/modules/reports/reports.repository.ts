@@ -281,7 +281,7 @@ const specs: Record<string, ReportSpec> = {
   },
   "daily-collection": {
     sql: `SELECT * FROM (
-            SELECT pr.id::text AS "id", pr.created_at::date::text AS "collectionDate",
+            SELECT pr.id::text AS "id", (pr.created_at AT TIME ZONE 'Asia/Kolkata')::date::text AS "collectionDate",
                    COALESCE(NULLIF(pr.reference, ''), pr.id::text) AS "receiptId",
                    pr.received_by::text AS "collectorId", pr.received_by_name AS "collectorName",
                    COALESCE(b.id::text, '') AS "branchId", pa.branch_name AS "branchName",
@@ -290,9 +290,11 @@ const specs: Record<string, ReportSpec> = {
             FROM personal_loan_repayments pr
             JOIN personal_loan_accounts pla ON pla.id = pr.account_id
             JOIN personal_loan_applications pa ON pa.id = pla.application_id
-            LEFT JOIN branches b ON lower(b.name) = lower(pa.branch_name)
+            LEFT JOIN (
+              SELECT DISTINCT ON (lower(name)) id, name FROM branches ORDER BY lower(name), id
+            ) b ON lower(b.name) = lower(pa.branch_name)
             UNION ALL
-            SELECT repayment.id::text AS "id", repayment.created_at::date::text AS "collectionDate",
+            SELECT repayment.id::text AS "id", (repayment.created_at AT TIME ZONE 'Asia/Kolkata')::date::text AS "collectionDate",
                    COALESCE(NULLIF(repayment.reference, ''), repayment.id::text) AS "receiptId",
                    repayment.received_by::text AS "collectorId", repayment.received_by_name AS "collectorName",
                    group_row.branch_id::text AS "branchId", branch.name AS "branchName",
@@ -868,6 +870,23 @@ export class ReportsRepository {
   static async getReport(reportId: string, query: ReportQuery): Promise<ReportResponse> {
     let spec = specs[reportId];
     if (!spec) throw new ReportQueryError("The requested report is not supported.", 404);
+    const byCollector = reportId === "collection-efficiency" && query.groupBy === "collector";
+    if (byCollector) {
+      if (!query.from || query.from !== query.to) {
+        throw new ReportQueryError("Select a single collection date for the collector breakdown.", 400);
+      }
+      // Receipts identify who collected the money, even on loans with no instalment due that day.
+      spec = {
+        ...specs["daily-collection"]!,
+        sortFields: ["collectorName", "branchName", "paymentCount", "amountCollected"],
+        defaultSort: "amountCollected",
+        summary: {
+          amountCollected: 'COALESCE(SUM(r."amountCollected"), 0)::numeric',
+          paymentCount: 'COALESCE(SUM(r."paymentCount"), 0)::int',
+          collectorCount: "COUNT(*)::int",
+        },
+      };
+    }
     if (reportId === "loan-disbursement" && query.groupBy === "monthly") {
       spec = {
         ...spec,
@@ -926,6 +945,13 @@ export class ReportsRepository {
     const reportSql = spec.sql
       .replaceAll("$$from$$", "$1")
       .replaceAll("$$to$$", "$2");
+    const filteredRows = byCollector
+      ? `SELECT r."collectorId" AS id, MAX(r."collectorName") AS "collectorName",
+                STRING_AGG(DISTINCT r."branchName", ', ' ORDER BY r."branchName") AS "branchName",
+                COUNT(*)::int AS "paymentCount", SUM(r."amountCollected") AS "amountCollected"
+         FROM report_rows r ${filtered.sql}
+         GROUP BY r."collectorId"`
+      : `SELECT r.* FROM report_rows r ${filtered.sql}`;
     const summarySelection = Object.entries(spec.summary)
       .map(([key, expression]) => `${expression} AS "${key}"`)
       .join(", ");
@@ -938,9 +964,7 @@ export class ReportsRepository {
       data: Array<Record<string, unknown>>;
     }>(
       `WITH report_rows AS (${reportSql}),
-       filtered_rows AS (
-         SELECT r.* FROM report_rows r ${filtered.sql}
-       ),
+       filtered_rows AS (${filteredRows}),
        report_summary AS (
          SELECT COUNT(*)::text AS total, ${summarySelection}
          FROM filtered_rows r

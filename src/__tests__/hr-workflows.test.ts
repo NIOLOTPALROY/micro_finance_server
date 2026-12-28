@@ -3,6 +3,7 @@ import request from "supertest";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app";
 import { HrRepository } from "../modules/hr-management/hr.repository";
+import { pool } from "../shared/database/pool";
 import * as HrTemplateStorage from "../modules/hr-management/hr-template-storage";
 
 const employeeId = "00000000-0000-4000-8000-000000000003";
@@ -95,6 +96,53 @@ describe("HR workflows", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ data: [] });
     expect(list).toHaveBeenCalledOnce();
+  });
+
+  it("returns a zero count when no payroll drafts were generated", async () => {
+    vi.spyOn(HrRepository, "generateSalarySlips").mockResolvedValue({ data: [], generated_count: 0 });
+    const session = await request(app.server).post("/__tests__/admin-session").send();
+    const response = await request(app.server)
+      .post("/api/hr/salary-slips/generate")
+      .set("Cookie", sessionCookie(session))
+      .send({ month: "2026-12" });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ data: [], generated_count: 0 });
+  });
+
+  it("uses the latest salary through month end and preserves existing slips on retry", async () => {
+    const client = await pool.connect();
+    try {
+      // Keep all writes and the subsequent register read on private temporary tables.
+      await client.query(`
+        CREATE TEMP TABLE users (id uuid, name text, role text, employee_status text, branch_id uuid);
+        CREATE TEMP TABLE employee_profiles (employee_id uuid, employee_number text);
+        CREATE TEMP TABLE branches (id uuid, name text);
+        CREATE TEMP TABLE hr_attendance (employee_id uuid, status text, attendance_date date);
+        CREATE TEMP TABLE hr_salary_records (LIKE public.hr_salary_records INCLUDING ALL);
+        CREATE TEMP TABLE hr_salary_slips (LIKE public.hr_salary_slips INCLUDING ALL);
+        SET search_path = pg_temp;
+      `);
+      await client.query("INSERT INTO users VALUES ($1, 'Test employee', 'employee', 'active', NULL)", [employeeId]);
+      await client.query("INSERT INTO employee_profiles VALUES ($1, 'EMP-3')", [employeeId]);
+      await client.query(`
+        INSERT INTO hr_salary_records (employee_id, salary_method, basic_salary, effective_date, created_by)
+        VALUES ($1, 'fixed_monthly', 10000, '2026-12-23', $1),
+               ($1, 'fixed_monthly', 11000, '2026-12-31', $1),
+               ($1, 'fixed_monthly', 12000, '2027-01-01', $1)
+      `, [employeeId]);
+      const query = client.query.bind(client);
+      vi.spyOn(pool, "connect").mockResolvedValue({ query, release: vi.fn() } as never);
+      vi.spyOn(pool, "query").mockImplementation(query);
+
+      const first = await HrRepository.generateSalarySlips("2026-12", employeeId);
+      expect(first.generated_count).toBe(1);
+      expect(first.data).toMatchObject([{ basic_salary: 11000, payment_status: "draft" }]);
+      const retry = await HrRepository.generateSalarySlips("2026-12", employeeId);
+      expect(retry).toEqual({ data: first.data, generated_count: 0 });
+    } finally {
+      client.release(true);
+    }
   });
 
   it("returns the configured status of both private PDF templates", async () => {

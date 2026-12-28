@@ -39,7 +39,7 @@ const reportQuerySchema = {
     branchId: { type: "string", format: "uuid" },
     employeeId: { type: "string", format: "uuid" },
     loanType: { type: "string", enum: ["Personal", "Group"] },
-    groupBy: { type: "string", enum: ["daily", "monthly"] },
+    groupBy: { type: "string", enum: ["daily", "monthly", "collector"] },
     page: { type: "integer", minimum: 1, default: 1 },
     limit: { type: "integer", enum: [10, 25, 50], default: 10 },
     sortBy: { type: "string", maxLength: 80 },
