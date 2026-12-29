@@ -26,7 +26,7 @@ export function requireRole(...allowedRoles: string[]) {
     };
 }
 
-export function requirePermission(permission: string) {
+export function requirePermission(permission: string, ...alternatives: string[]) {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
         if (!req.session.userId) {
             return reply.status(401).send({ error: "Not authenticated" });
@@ -49,8 +49,9 @@ export function requirePermission(permission: string) {
        WHERE u.id = $1
          AND u.role = 'employee'
          AND u.employee_status = 'active'
-         AND ep.permission = $2`,
-            [req.session.userId, permission],
+         AND ep.permission ${alternatives.length ? "= ANY($2::text[])" : "= $2"}
+       LIMIT 1`,
+            [req.session.userId, alternatives.length ? [permission, ...alternatives] : permission],
         );
         if (result.rowCount !== 1) {
             return reply

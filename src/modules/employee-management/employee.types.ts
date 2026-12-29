@@ -18,6 +18,8 @@ export const EMPLOYEE_PERMISSIONS = [
   "personal_loans.upi_claims.review",
   "collections.read",
   "collections.record",
+  "mobile_payments.submit",
+  "mobile_payments.review",
   "group_loans.read",
   "group_loans.create",
   "group_loans.update",

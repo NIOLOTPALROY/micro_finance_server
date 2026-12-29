@@ -27,6 +27,7 @@ const loginResponseSchema = {
 async function createSession(
     request: FastifyRequest,
     user: User,
+    agentLogin = false,
 ): Promise<string[]> {
     const permissions = user.role === "employee"
         ? await AuthUserRepository.findEmployeePermissions(user.id)
@@ -35,6 +36,7 @@ async function createSession(
     request.session.email = user.email ?? "";
     request.session.name = user.name;
     request.session.role = user.role;
+    request.session.agentLogin = agentLogin;
     return permissions;
 }
 
@@ -153,7 +155,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
             ) {
                 return reply.status(401).send({ error: "Invalid employee ID, email, mobile number or password." });
             }
-            const permissions = await createSession(request, user);
+            const permissions = await createSession(request, user, true);
             return reply.send({
                 message: "Signed in successfully.",
                 user: {
