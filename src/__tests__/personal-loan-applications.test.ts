@@ -804,6 +804,8 @@ describe("Personal loan application API", () => {
         status: "Pending" as const,
       }],
       transactions: [],
+      collectorId: null,
+      officerName: null,
     };
     const disburse = vi
       .spyOn(PersonalLoanAccountRepository, "createFromApprovedApplication")

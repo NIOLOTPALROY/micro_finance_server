@@ -1,6 +1,6 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { authenticate, requirePermission } from "../auth/auth.middleware";
+import { authenticate, requirePermission, requireRole } from "../auth/auth.middleware";
 import { pool } from "../../shared/database/pool";
 import { PersonalLoanApplicationRepository } from "./personal-loan-application.repository";
 import { PersonalLoanAccountRepository } from "./personal-loan-account.repository";
@@ -13,6 +13,7 @@ import type {
     PersonalLoanDisbursementRejectionBody,
     PersonalLoanTransitionBody,
 } from "./personal-loan-application.types";
+import { MobilePaymentRepository, type MobilePaymentInput, type MobilePaymentQuery } from "./mobile-payment.repository";
 import { ManualUpiPaymentRepository } from "./manual-upi-payment.repository";
 
 const documentSchema = {
@@ -47,6 +48,7 @@ const applicationSchema = {
         purpose: { type: "string", minLength: 1, maxLength: 2000, pattern: "\\S" },
         applicationDate: { type: "string", format: "date" },
         assignedEmployee: { type: "string", maxLength: 200 },
+        assignedEmployeeId: { type: "string", format: "uuid" },
         member: {
             type: "object",
             additionalProperties: false,
@@ -205,6 +207,7 @@ const personalLoanApplicationResponseSchema = {
         purpose: { type: "string" },
         applicationDate: { type: "string", format: "date" },
         assignedEmployee: { type: "string" },
+        assignedEmployeeId: { type: "string", format: "uuid" },
         member: {
             type: "object",
             required: ["registrationDate", "address"],
@@ -392,6 +395,7 @@ const loanOfficerListResponseSchema = {
                 properties: {
                     id: { type: "string", format: "uuid" },
                     name: { type: "string" },
+                    employeeNumber: { type: "string" },
                 },
             },
         },
@@ -497,6 +501,8 @@ const accountDetailSchema = {
     required: [...accountSummarySchema.required, "schedule", "transactions"],
     properties: {
         ...accountSummarySchema.properties,
+        collectorId: { type: ["string", "null"] },
+        officerName: { type: ["string", "null"] },
         schedule: {
             type: "array",
             items: {
@@ -726,6 +732,12 @@ interface PersonalLoanAccountListQuerystring {
     limit?: number;
 }
 
+async function requirePanel(request: FastifyRequest, reply: FastifyReply) {
+    if (request.session.agentLogin) {
+        return reply.status(403).send({ error: "Mobile collections must be submitted for panel review." });
+    }
+}
+
 export async function personalLoanApplicationRoutes(
     app: FastifyInstance,
 ): Promise<void> {
@@ -749,10 +761,10 @@ export async function personalLoanApplicationRoutes(
         },
         async () => {
             const result = await pool.query<{ id: string; name: string }>(
-                `SELECT id, name
-         FROM users
-         WHERE role = 'employee' AND employee_status = 'active'
-         ORDER BY name, id`,
+                `SELECT u.id, u.name, COALESCE(ep.employee_number, u.id::text) AS "employeeNumber"
+                 FROM users u LEFT JOIN employee_profiles ep ON ep.employee_id = u.id
+                 WHERE u.role = 'employee' AND u.employee_status = 'active'
+                 ORDER BY u.name, u.id`,
             );
             return { employees: result.rows };
         },
@@ -1125,6 +1137,7 @@ export async function personalLoanApplicationRoutes(
             const limit = request.query.limit ?? 25;
             const result = await PersonalLoanAccountRepository.findAll({
                 ...request.query,
+                ...(request.session.agentLogin ? { agentId: request.session.userId! } : {}),
                 page,
                 limit,
             });
@@ -1240,7 +1253,9 @@ export async function personalLoanApplicationRoutes(
             },
         },
         async (request, reply) => {
-            const account = await PersonalLoanAccountRepository.findById(request.params.id);
+            const account = await PersonalLoanAccountRepository.findById(
+                request.params.id, request.session.agentLogin ? request.session.userId : undefined,
+            );
             if (!account) {
                 return reply.status(404).send({
                     statusCode: 404,
@@ -1256,7 +1271,7 @@ export async function personalLoanApplicationRoutes(
     typedApp.post<{ Params: { id: string }; Body: PersonalLoanRepaymentBody }>(
         "/personal-loan-accounts/:id/repayments",
         {
-            preHandler: [authenticate, requirePermission("collections.record")],
+            preHandler: [authenticate, requirePanel, requirePermission("collections.record")],
             schema: {
                 tags: ["Personal loan accounts"],
                 summary: "Record a personal loan repayment",
@@ -1280,6 +1295,88 @@ export async function personalLoanApplicationRoutes(
                 request.session.userId!,
             ),
         }),
+    );
+
+    const collectorAccess = [requireRole("admin"), requirePanel];
+    typedApp.get("/mobile-payments/collectors", {
+        preHandler: collectorAccess,
+        schema: { tags: ["Personal loan accounts"], summary: "List eligible Android EMI collectors" },
+    }, async () => ({ data: await MobilePaymentRepository.collectors() }));
+
+    typedApp.put<{ Params: { id: string }; Body: { collectorId: string | null } }>(
+        "/personal-loan-accounts/:id/collector", {
+            preHandler: collectorAccess,
+            schema: {
+                tags: ["Personal loan accounts"], summary: "Assign or remove the mobile collector for one loan",
+                params: accountParamsSchema,
+                body: {
+                    type: "object", additionalProperties: false, required: ["collectorId"],
+                    properties: { collectorId: { type: ["string", "null"], format: "uuid" } },
+                },
+            },
+        },
+        async request => MobilePaymentRepository.assignCollector(request.params.id, request.body.collectorId),
+    );
+
+    const agentPaymentAccess = [
+        requireRole("employee"), requirePermission("personal_loans.read"),
+        requirePermission("mobile_payments.submit", "collections.record"),
+    ];
+    const reviewerAccess = [authenticate, requirePanel, requirePermission("mobile_payments.review")];
+    const mobilePaymentQuery = {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+            page: { type: "integer", minimum: 1, maximum: 1000000 },
+            status: { type: "string", enum: ["Pending", "Accepted", "Rejected"] },
+            search: { type: "string", maxLength: 100 },
+        },
+    } as const;
+    typedApp.post<{ Params: { id: string }; Body: MobilePaymentInput }>(
+        "/personal-loan-accounts/:id/mobile-payments",
+        {
+            preHandler: agentPaymentAccess,
+            schema: {
+                tags: ["Mobile loan agent"], summary: "Submit a payment for panel review",
+                params: accountParamsSchema,
+                body: {
+                    ...repaymentBodySchema,
+                    required: [...repaymentBodySchema.required, "requestKey"],
+                    properties: {
+                        ...repaymentBodySchema.properties,
+                        requestKey: { type: "string", pattern: "^[a-zA-Z0-9_-]{12,100}$" },
+                    },
+                },
+            },
+        },
+        async request => MobilePaymentRepository.submit(request.params.id, request.body, request.session.userId!),
+    );
+    typedApp.get<{ Querystring: MobilePaymentQuery }>("/mobile-payments/mine", {
+        preHandler: agentPaymentAccess,
+        schema: { tags: ["Mobile loan agent"], summary: "List my submitted payments", querystring: mobilePaymentQuery },
+    }, async request => MobilePaymentRepository.list(request.query, request.session.userId!));
+    typedApp.get<{ Querystring: MobilePaymentQuery }>("/mobile-payments", {
+        preHandler: reviewerAccess,
+        schema: { tags: ["Personal loan accounts"], summary: "List mobile payments for review", querystring: mobilePaymentQuery },
+    }, async request => MobilePaymentRepository.list(request.query));
+    typedApp.post<{ Params: { id: string }; Body: { decision: "Accepted" | "Rejected"; reason?: string } }>(
+        "/mobile-payments/:id/review", {
+            preHandler: reviewerAccess,
+            schema: {
+                tags: ["Personal loan accounts"], summary: "Accept or reject a pending mobile payment",
+                params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+                body: {
+                    type: "object", additionalProperties: false, required: ["decision"],
+                    properties: {
+                        decision: { type: "string", enum: ["Accepted", "Rejected"] },
+                        reason: { type: "string", maxLength: 500 },
+                    },
+                },
+            },
+        },
+        async request => MobilePaymentRepository.review(
+            request.params.id, request.body.decision, request.session.userId!, request.body.reason,
+        ),
     );
 
     typedApp.get(

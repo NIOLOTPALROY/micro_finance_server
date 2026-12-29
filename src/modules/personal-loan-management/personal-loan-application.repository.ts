@@ -283,6 +283,25 @@ async function findMemberSnapshot(
   return result.rows[0];
 }
 
+async function resolveLoanOfficer(application: PersonalLoanApplicationDraft) {
+  const name = application.assignedEmployee.trim();
+  const id = application.assignedEmployeeId;
+  if (!id && ["", "admin", "unassigned"].includes(name.toLowerCase())) return application;
+
+  // Old app versions send a name only. Ambiguous names must be selected again by ID.
+  const result = await pool.query<{ id: string; name: string; employee_status: string }>(
+    `SELECT id, name, employee_status FROM users
+     WHERE role = 'employee' AND lower(btrim(name)) = lower($1)
+       AND ($2::uuid IS NULL OR id = $2) LIMIT 2`,
+    [name, id ?? null],
+  );
+  const officer = result.rows[0];
+  if (result.rows.length !== 1 || officer?.employee_status !== "active") {
+    throw new PersonalLoanApplicationStateError("Select an active loan officer by employee ID and try again.");
+  }
+  return { ...application, assignedEmployee: officer.name, assignedEmployeeId: officer.id };
+}
+
 async function findActorName(actorId: string): Promise<string> {
   const result = await pool.query<{ name: string }>(
     "SELECT name FROM users WHERE id = $1",
@@ -564,7 +583,7 @@ export class PersonalLoanApplicationRepository {
     actorId: string,
   ): Promise<PersonalLoanApplication> {
     const member = await findMemberSnapshot(input.application.memberRecordId);
-    const application = snapshotMember(input.application, member);
+    const application = await resolveLoanOfficer(snapshotMember(input.application, member));
     const encrypted = encryptApplication(application);
     const actorName = await findActorName(actorId);
     const now = new Date();
@@ -580,11 +599,11 @@ export class PersonalLoanApplicationRepository {
          branch_name, requested_amount, application_date,
          assigned_employee, application_data_nonce,
          application_data_ciphertext, application_data_auth_tag,
-         submitted_at, created_by, activity
+         submitted_at, created_by, activity, assigned_employee_id
        )
        VALUES (
          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-         $13, $14, $15::jsonb
+         $13, $14, $15::jsonb, $17
        )
        RETURNING ${rowColumns.replace("creator.name AS created_by_name", "$16::text AS created_by_name")}`,
       [
@@ -604,6 +623,7 @@ export class PersonalLoanApplicationRepository {
         actorId,
         JSON.stringify(activity),
         actorName,
+        application.assignedEmployeeId ?? null,
       ],
     );
     const row = result.rows[0];
@@ -634,7 +654,7 @@ export class PersonalLoanApplicationRepository {
     }
 
     const member = await findMemberSnapshot(input.application.memberRecordId);
-    const application = snapshotMember(input.application, member);
+    const application = await resolveLoanOfficer(snapshotMember(input.application, member));
     const encrypted = encryptApplication(application);
     const actorName = await findActorName(actorId);
     const now = new Date();
@@ -650,7 +670,7 @@ export class PersonalLoanApplicationRepository {
        SET member_id = $1, member_number = $2, status = $3,
            applicant_name = $4, mobile_number = $5, branch_name = $6,
            requested_amount = $7, application_date = $8,
-           assigned_employee = $9, application_data_nonce = $10,
+           assigned_employee = $9, assigned_employee_id = $19, application_data_nonce = $10,
            application_data_ciphertext = $11, application_data_auth_tag = $12,
            submitted_at = $13,
            verification_status = CASE WHEN $18 = 'Pending Verification' THEN 'Pending' ELSE verification_status END,
@@ -682,6 +702,7 @@ export class PersonalLoanApplicationRepository {
         actorId,
         actorName,
         current.status,
+        application.assignedEmployeeId ?? null,
       ],
     );
     const row = result.rows[0];

@@ -148,4 +148,56 @@ describe("reports repository", () => {
     expect(sql).toContain("JOIN group_loan_installments installment");
     expect(sql).toContain("JOIN group_loan_repayments repayment");
   });
+
+  it("groups actual receipts by collector across loan types for one Indian calendar day", async () => {
+    const client = await pool.connect();
+    try {
+      await client.query(`
+        SET TIME ZONE 'UTC';
+        SET search_path = pg_temp;
+        CREATE TEMP TABLE branches (id text, name text);
+        CREATE TEMP TABLE personal_loan_applications (id int, application_number text, branch_name text);
+        CREATE TEMP TABLE personal_loan_accounts (id int, application_id int);
+        CREATE TEMP TABLE loan_groups (id int, branch_id text);
+        CREATE TEMP TABLE group_loan_applications (id int, group_id int);
+        CREATE TEMP TABLE group_loan_accounts (id int, application_id int, account_number text);
+        CREATE TEMP TABLE personal_loan_repayments (
+          id int, account_id int, received_by text, received_by_name text, amount numeric,
+          created_at timestamptz, reference text
+        );
+        CREATE TEMP TABLE group_loan_repayments (LIKE personal_loan_repayments);
+        INSERT INTO branches VALUES ('1','Main'), ('2','East');
+        INSERT INTO personal_loan_applications VALUES (1,'PL-1','Main');
+        INSERT INTO personal_loan_accounts VALUES (1,1);
+        INSERT INTO loan_groups VALUES (1,'2');
+        INSERT INTO group_loan_applications VALUES (1,1);
+        INSERT INTO group_loan_accounts VALUES (1,1,'GL-1');
+        INSERT INTO personal_loan_repayments VALUES
+          (1,1,'a','Asha',900,'2026-12-28 18:29:59+00'),
+          (2,1,'a','Asha',150.25,'2026-12-28 18:30:00+00'),
+          (3,1,'b','Ravi',100,'2026-12-29 18:29:59+00');
+        INSERT INTO group_loan_repayments VALUES
+          (4,1,'a','Asha',50,'2026-12-29 06:00:00+00'),
+          (5,1,'b','Ravi',800,'2026-12-29 18:30:00+00');
+      `);
+      vi.spyOn(pool, "query").mockImplementation(client.query.bind(client));
+      const filters = { from: "2026-12-29", to: "2026-12-29", groupBy: "collector" } as const;
+      const report = await ReportsRepository.getReport("collection-efficiency", filters);
+      expect(report.summary).toEqual({ amountCollected: 300.25, paymentCount: 3, collectorCount: 2 });
+      expect(report.data).toMatchObject([
+        { collectorName: "Asha", paymentCount: 2, amountCollected: 200.25, branchName: "East, Main" },
+        { collectorName: "Ravi", paymentCount: 1, amountCollected: 100 },
+      ]);
+      const branch = await ReportsRepository.getReport("collection-efficiency", {
+        ...filters, branchId: "1", employeeId: "a",
+      });
+      expect(branch.summary).toEqual({ amountCollected: 150.25, paymentCount: 1, collectorCount: 1 });
+      const empty = await ReportsRepository.getReport("collection-efficiency", {
+        ...filters, from: "2026-12-27", to: "2026-12-27",
+      });
+      expect(empty.summary).toEqual({ amountCollected: 0, paymentCount: 0, collectorCount: 0 });
+    } finally {
+      client.release(true);
+    }
+  });
 });

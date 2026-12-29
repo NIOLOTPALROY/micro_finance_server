@@ -28,6 +28,7 @@ declare module "@fastify/session" {
         email?: string;
         name?: string;
         role?: string;
+        agentLogin?: boolean;
     }
 }
 

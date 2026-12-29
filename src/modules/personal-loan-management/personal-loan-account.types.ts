@@ -33,6 +33,8 @@ export interface PersonalLoanAccountSummary {
 }
 
 export interface PersonalLoanAccountDetail extends PersonalLoanAccountSummary {
+  collectorId: string | null;
+  officerName: string | null;
   product: string;
   purpose: string;
   guarantor: PersonalLoanGuarantorSummary;

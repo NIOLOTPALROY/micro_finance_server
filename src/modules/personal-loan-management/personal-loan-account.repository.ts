@@ -1,4 +1,4 @@
-import type { QueryResultRow } from "pg";
+import type { PoolClient, QueryResultRow } from "pg";
 import { pool } from "../../shared/database/pool";
 import { decryptApplication } from "./personal-loan-application.repository";
 import type { ApplicationRow } from "./personal-loan-application.repository";
@@ -19,6 +19,8 @@ interface AccountRow extends QueryResultRow {
   id: string;
   account_number: string;
   application_record_id: string;
+  collector_id: string | null;
+  officer_name: string | null;
   application_number: string;
   member_id: string;
   member_number: string;
@@ -115,7 +117,7 @@ function money(value: string | number): number {
   return Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 }
 
-function cents(value: number): number {
+export function cents(value: number): number {
   if (!Number.isFinite(value) || value <= 0) {
     throw new PersonalLoanAccountError("Repayment amount must be greater than zero", 400);
   }
@@ -130,8 +132,13 @@ function dateOnly(value: string | Date): string {
   return value instanceof Date ? value.toISOString().slice(0, 10) : value.slice(0, 10);
 }
 
+// Account aliases are shared by the mobile list, details and locked payment insert.
+export const assignedToAgent = (parameter: string) =>
+  `(${parameter}::uuid = pa.assigned_employee_id OR ${parameter}::uuid = pla.collector_id)`;
+
 const accountSelect = `
   SELECT pla.id, pla.account_number, pla.application_id AS application_record_id,
+         pla.collector_id, CASE WHEN pa.assigned_employee_id IS NOT NULL THEN pa.assigned_employee END AS officer_name,
          pa.application_number, pa.member_id, pa.member_number,
          pa.applicant_name, pa.mobile_number, pa.branch_name, pla.loan_date,
          pla.amount, pla.interest, pla.payable,
@@ -349,10 +356,11 @@ export function allocateInstallmentPayment(
 
 async function findDetail(
   accountNumber: string,
+  agentId?: string,
 ): Promise<PersonalLoanAccountDetail | null> {
   const accountResult = await pool.query<AccountRow>(
-    `${accountSelect} WHERE pla.account_number = $1`,
-    [accountNumber],
+    `${accountSelect} WHERE pla.account_number = $1${agentId ? " AND " + assignedToAgent("$2") : ""}`,
+    agentId ? [accountNumber, agentId] : [accountNumber],
   );
   const account = accountResult.rows[0];
   if (!account) return null;
@@ -375,6 +383,8 @@ async function findDetail(
   ]);
   return {
     ...toSummary(account),
+    collectorId: account.collector_id ?? null,
+    officerName: account.officer_name ?? null,
     schedule: scheduleResult.rows.map((row) => ({
       installmentNumber: row.installment_number,
       dueDate: dateOnly(row.due_date),
@@ -399,10 +409,11 @@ export class PersonalLoanAccountRepository {
     limit: number;
     search?: string;
     status?: "Active" | "Closed";
+    agentId?: string;
   }): Promise<{ data: PersonalLoanAccountSummary[]; total: number }> {
     const search = query.search?.trim() ?? "";
     const result = await pool.query<AccountRow>(
-      `WITH account_rows AS (${accountSelect}),
+      `WITH account_rows AS (${accountSelect}${query.agentId ? " WHERE " + assignedToAgent("$5") : ""}),
        account_statuses AS (
          SELECT *, CASE WHEN due <= 0 THEN 'Closed' ELSE 'Active' END AS status
          FROM account_rows
@@ -417,7 +428,7 @@ export class PersonalLoanAccountRepository {
          AND ($2 = '' OR status = $2)
        ORDER BY loan_date DESC, account_number DESC
        LIMIT $3 OFFSET $4`,
-      [search, query.status ?? "", query.limit, (query.page - 1) * query.limit],
+      [search, query.status ?? "", query.limit, (query.page - 1) * query.limit, ...(query.agentId ? [query.agentId] : [])],
     );
     return {
       data: result.rows.map(toListSummary),
@@ -617,8 +628,8 @@ export class PersonalLoanAccountRepository {
     };
   }
 
-  static async findById(accountNumber: string): Promise<PersonalLoanAccountDetail | null> {
-    return findDetail(accountNumber);
+  static async findById(accountNumber: string, agentId?: string): Promise<PersonalLoanAccountDetail | null> {
+    return findDetail(accountNumber, agentId);
   }
 
   static async createFromApprovedApplication(
@@ -796,12 +807,78 @@ export class PersonalLoanAccountRepository {
     }
   }
 
+  // Both direct panel payments and approved mobile entries post inside the caller's transaction.
+  static async postRepayment(
+    client: PoolClient,
+    accountNumber: string,
+    input: PersonalLoanRepaymentBody,
+    actorId: string,
+  ): Promise<string> {
+    const paymentCents = cents(input.amount);
+    const accountResult = await client.query<{ id: string }>(
+      `SELECT id FROM personal_loan_accounts
+       WHERE account_number = $1
+       FOR UPDATE`,
+      [accountNumber],
+    );
+    const account = accountResult.rows[0];
+    if (!account) {
+      throw new PersonalLoanAccountError("Personal loan account not found", 404);
+    }
+    const installments = await client.query<InstallmentRow>(
+      `SELECT installment_number, due_date, amount, paid_amount, status
+       FROM personal_loan_installments
+       WHERE account_id = $1
+       ORDER BY installment_number
+       FOR UPDATE`,
+      [account.id],
+    );
+    const allocations = allocateInstallmentPayment(installments.rows, paymentCents);
+    const actorResult = await client.query<{ name: string }>(
+      "SELECT name FROM users WHERE id = $1",
+      [actorId],
+    );
+    const actorName = actorResult.rows[0]?.name;
+    if (!actorName) throw new Error("The authenticated user could not be loaded");
+    const repayment = await client.query<{ id: string }>(
+      `INSERT INTO personal_loan_repayments
+         (account_id, amount, payment_method, reference, notes, received_by, received_by_name)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id`,
+      [
+        account.id,
+        (paymentCents / 100).toFixed(2),
+        input.paymentMethod,
+        input.reference?.trim() || null,
+        input.notes?.trim() || null,
+        actorId,
+        actorName,
+      ],
+    );
+
+    for (const allocation of allocations) {
+      await client.query(
+        `UPDATE personal_loan_installments
+         SET paid_amount = $3,
+             status = $4
+         WHERE account_id = $1 AND installment_number = $2`,
+        [
+          account.id,
+          allocation.installmentNumber,
+          (allocation.paidAmountCents / 100).toFixed(2),
+          allocation.status,
+        ],
+      );
+    }
+    await enqueueRepaymentReceived(client, repayment.rows[0]!.id);
+    return repayment.rows[0]!.id;
+  }
+
   static async recordRepayment(
     accountNumber: string,
     input: PersonalLoanRepaymentBody,
     actorId: string,
   ): Promise<PersonalLoanAccountDetail> {
-    const paymentCents = cents(input.amount);
     const client = await pool.connect();
     let released = false;
     const releaseClient = () => {
@@ -811,62 +888,7 @@ export class PersonalLoanAccountRepository {
     };
     try {
       await client.query("BEGIN");
-      const accountResult = await client.query<{ id: string }>(
-        `SELECT id FROM personal_loan_accounts
-         WHERE account_number = $1
-         FOR UPDATE`,
-        [accountNumber],
-      );
-      const account = accountResult.rows[0];
-      if (!account) {
-        throw new PersonalLoanAccountError("Personal loan account not found", 404);
-      }
-      const installments = await client.query<InstallmentRow>(
-        `SELECT installment_number, due_date, amount, paid_amount, status
-         FROM personal_loan_installments
-         WHERE account_id = $1
-         ORDER BY installment_number
-         FOR UPDATE`,
-        [account.id],
-      );
-      const allocations = allocateInstallmentPayment(installments.rows, paymentCents);
-      const actorResult = await client.query<{ name: string }>(
-        "SELECT name FROM users WHERE id = $1",
-        [actorId],
-      );
-      const actorName = actorResult.rows[0]?.name;
-      if (!actorName) throw new Error("The authenticated user could not be loaded");
-      const repayment = await client.query<{ id: string }>(
-        `INSERT INTO personal_loan_repayments
-           (account_id, amount, payment_method, reference, notes, received_by, received_by_name)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
-         RETURNING id`,
-        [
-          account.id,
-          (paymentCents / 100).toFixed(2),
-          input.paymentMethod,
-          input.reference?.trim() || null,
-          input.notes?.trim() || null,
-          actorId,
-          actorName,
-        ],
-      );
-
-      for (const allocation of allocations) {
-        await client.query(
-          `UPDATE personal_loan_installments
-           SET paid_amount = $3,
-               status = $4
-           WHERE account_id = $1 AND installment_number = $2`,
-          [
-            account.id,
-            allocation.installmentNumber,
-            (allocation.paidAmountCents / 100).toFixed(2),
-            allocation.status,
-          ],
-        );
-      }
-      await enqueueRepaymentReceived(client, repayment.rows[0]!.id);
+      await this.postRepayment(client, accountNumber, input, actorId);
       await client.query("COMMIT");
       releaseClient();
       const detail = await findDetail(accountNumber);
